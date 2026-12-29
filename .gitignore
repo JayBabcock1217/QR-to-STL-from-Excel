@@ -1,0 +1,6 @@
+.blood/
+__pycache__/
+*.pyc
+output/
+uploads/
+*.stl
