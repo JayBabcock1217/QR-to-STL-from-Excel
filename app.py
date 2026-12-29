@@ -3,11 +3,10 @@ import zipfile
 import io
 import qrcode
 import threading
-from flask import Flask, request, jsonify, render_template, send_from_directory, send_file, Response
+from flask import Flask, request, jsonify, render_template, send_from_directory, send_file
 from openpyxl import load_workbook
 from werkzeug.utils import secure_filename
 import re
-import json
 
 app = Flask(__name__)
 app.config['UPLOAD_FOLDER'] = 'uploads'
@@ -39,40 +38,58 @@ def sanitize_filename(name):
     """Remove invalid characters from filename"""
     name = re.sub(r'[<>:"/\\|?*]', '', name)
     name = name.replace(' ', '_')
-    return name[:50]
-
-
-def extract_qr_data_from_row(row_data):
-    """Extract QR data from a row - looks for the first substantial string"""
-    for cell_value in row_data:
-        if cell_value and isinstance(cell_value, str) and len(cell_value.strip()) > 3:
-            return cell_value.strip()
-    return None
+    return name[:80]
 
 
 def extract_qr_data_from_spreadsheet(filepath):
-    """Extract QR data from each row of the spreadsheet"""
+    """Extract QR data from each row of the spreadsheet.
+    Reads Asset Name, Asset ID, and Classification Name columns.
+    Skips the header row (row 1).
+    """
     wb = load_workbook(filepath, data_only=True)
     qr_data_list = []
 
-    for sheet in wb.worksheets:
-        for row_idx, row in enumerate(sheet.iter_rows(), start=1):
-            row_values = [cell.value for cell in row]
-            qr_data = extract_qr_data_from_row(row_values)
+    # Only process the first sheet
+    sheet = wb.worksheets[0]
 
-            if qr_data:
-                asset_name = None
-                for val in row_values:
-                    if val and isinstance(val, str) and len(val) > 2:
-                        asset_name = val
-                        break
+    for row_idx, row in enumerate(sheet.iter_rows(), start=1):
+        # Skip header row
+        if row_idx == 1:
+            continue
 
-                qr_data_list.append({
-                    'data': qr_data,
-                    'name': sanitize_filename(asset_name) if asset_name else f"row_{row_idx}",
-                    'row': row_idx,
-                    'sheet': sheet.title
-                })
+        row_values = [cell.value for cell in row]
+
+        # Extract the three fields
+        asset_name = str(row_values[0]).strip() if len(row_values) > 0 and row_values[0] else None
+        asset_id = str(row_values[1]).strip() if len(row_values) > 1 and row_values[1] else None
+        classification = str(row_values[2]).strip() if len(row_values) > 2 and row_values[2] else None
+
+        # Skip if no asset name
+        if not asset_name:
+            continue
+
+        # Build QR data string
+        qr_lines = []
+        qr_lines.append(f"Asset Name: {asset_name}")
+        if asset_id:
+            qr_lines.append(f"Asset ID: {asset_id}")
+        if classification:
+            qr_lines.append(f"Classification Name: {classification}")
+
+        qr_data = '\n'.join(qr_lines)
+
+        # Build filename: AssetName_AssetID
+        if asset_id:
+            filename_base = f"{sanitize_filename(asset_name)}_{sanitize_filename(asset_id)}"
+        else:
+            filename_base = sanitize_filename(asset_name)
+
+        qr_data_list.append({
+            'data': qr_data,
+            'name': filename_base,
+            'row': row_idx,
+            'sheet': sheet.title
+        })
 
     wb.close()
     return qr_data_list
