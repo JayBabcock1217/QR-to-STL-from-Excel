@@ -23,9 +23,9 @@ progress_state = {
     'current': 0,
     'total': 0,
     'status': 'idle',
-    'current_file': '',
-    'lock': threading.Lock()
+    'current_file': ''
 }
+progress_lock = threading.Lock()
 
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 os.makedirs(app.config['OUTPUT_FOLDER'], exist_ok=True)
@@ -217,7 +217,7 @@ def generate_qr_3mf(matrix, module_size=2.0, base_h=1.0, code_h=1.0,
 
 
 def update_progress(current, total, status='processing', current_file=''):
-    with progress_state['lock']:
+    with progress_lock:
         progress_state['current'] = current
         progress_state['total'] = total
         progress_state['status'] = status
@@ -232,8 +232,13 @@ def index():
 @app.route('/progress')
 def get_progress():
     """Return current progress state as JSON"""
-    with progress_state['lock']:
-        return jsonify(dict(progress_state))
+    with progress_lock:
+        return jsonify({
+            'current': progress_state['current'],
+            'total': progress_state['total'],
+            'status': progress_state['status'],
+            'current_file': progress_state['current_file']
+        })
 
 
 @app.route('/generate-from-spreadsheet', methods=['POST'])
