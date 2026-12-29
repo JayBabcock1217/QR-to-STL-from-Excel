@@ -178,21 +178,21 @@ def generate_qr_3mf(matrix, module_size=2.0, base_h=1.0, code_h=1.0,
     base_xml = _mesh_xml(base_verts, base_faces)
     top_xml = _mesh_xml(top_verts, top_faces)
 
-    # Each object gets its own basematerials group so slicers map them to separate slots
     model_xml = f'''<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xml:lang="en-US"
         xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <metadata name="Title" value="QR Code Tag" />
+  <metadata name="Application" value="QR-to-STL Generator" />
+  <metadata name="Printer" value="FDM Printer" />
   <resources>
     <basematerials id="1">
-      <base name="Base_Material" displaycolor="#FFFFFFFF" />
-    </basematerials>
-    <basematerials id="2">
-      <base name="Relief_Material" displaycolor="#FF000000" />
+      <base name="Slot_1" displaycolor="#FFFFFFFF" />
+      <base name="Slot_2" displaycolor="#FF000000" />
     </basematerials>
     <object id="1" type="model" name="Base_Plate" pid="1" pindex="0">
       {base_xml}
     </object>
-    <object id="2" type="model" name="QR_Relief" pid="2" pindex="0">
+    <object id="2" type="model" name="QR_Relief" pid="1" pindex="1">
       {top_xml}
     </object>
   </resources>
