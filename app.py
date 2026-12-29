@@ -14,9 +14,6 @@ app.config['OUTPUT_FOLDER'] = 'output'
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024
 ALLOWED_EXTENSIONS = {'xlsx', 'xls'}
 
-# Your spreadsheet path
-SPREADSHEET_PATH = r"C:\Users\JayBP\OneDrive\Desktop\Presto\3D QR Code Generator\Codes\Copy of ReportOutput-HXELX ASSETS.xlsx"
-
 # Global progress state
 progress_state = {
     'current': 0,
@@ -256,50 +253,6 @@ def get_progress():
             'status': progress_state['status'],
             'current_file': progress_state['current_file']
         })
-
-
-@app.route('/generate-from-spreadsheet', methods=['POST'])
-def generate_from_spreadsheet():
-    """Generate QR codes from the local spreadsheet"""
-    if not os.path.exists(SPREADSHEET_PATH):
-        return jsonify({
-            'error': f'Spreadsheet not found at: {SPREADSHEET_PATH}'
-        }), 404
-
-    try:
-        qr_data_list = extract_qr_data_from_spreadsheet(SPREADSHEET_PATH)
-
-        if not qr_data_list:
-            return jsonify({'error': 'No QR data found in spreadsheet'}), 400
-
-        total = len(qr_data_list)
-        update_progress(0, total, 'processing')
-
-        generated = []
-        for idx, item in enumerate(qr_data_list):
-            update_progress(idx + 1, total, 'processing', item['name'])
-            matrix = generate_qr_matrix(item['data'])
-            filename = f"{item['name']}.3mf"
-            generate_qr_3mf(matrix, filename=filename)
-            generated.append({
-                'filename': filename,
-                'data_preview': item['data'][:50] + '...' if len(item['data']) > 50 else item['data'],
-                'sheet': item['sheet'],
-                'row': item['row']
-            })
-
-        update_progress(total, total, 'done')
-
-        return jsonify({
-            'status': 'success',
-            'count': len(generated),
-            'total': total,
-            'files': generated
-        })
-
-    except Exception as e:
-        update_progress(0, 0, 'error')
-        return jsonify({'error': str(e)}), 500
 
 
 @app.route('/upload', methods=['POST'])
