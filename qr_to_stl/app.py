@@ -37,32 +37,60 @@ def generate_qr_matrix(data):
     qr.make(fit=True)
     return qr.get_matrix()
 
-def matrix_to_stl(matrix, module_size=2.0, height=3.0, filename="qr_code.stl"):
+def matrix_to_stl(matrix, module_size=2.0, filename="qr_code.stl"):
+    """Generate a watertight STL: 1mm base plate + 1mm raised code area."""
     size = len(matrix)
-    base_thickness = 1.0
-    total_height = base_thickness + height
+    base_h = 1.0
+    code_h = 1.0
+    total_h = base_h + code_h
     triangles = []
-    def add_quad(p1, p2, p3, p4, normal):
-        triangles.append((normal, p1, p2, p3))
-        triangles.append((normal, p1, p3, p4))
-    for row in range(size):
-        for col in range(size):
-            if matrix[row][col]:
-                x0, x1 = col * module_size, (col + 1) * module_size
-                y0, y1 = row * module_size, (row + 1) * module_size
-                z0, z1 = base_thickness, total_height
-                add_quad([(x0,y0,z1),(x1,y0,z1),(x1,y1,z1),(x0,y1,z1)], (0,0,1))
-                add_quad([(x0,y0,z0),(x1,y0,z0),(x1,y0,z1),(x0,y0,z1)], (0,-1,0))
-                add_quad([(x1,y0,z0),(x1,y1,z0),(x1,y1,z1),(x1,y0,z1)], (1,0,0))
-                add_quad([(x1,y1,z0),(x0,y1,z0),(x0,y1,z1),(x1,y1,z1)], (0,1,0))
-                add_quad([(x0,y1,z0),(x0,y0,z0),(x0,y0,z1),(x0,y1,z1)], (-1,0,0))
-    x0, y0, z0 = 0, 0, 0
-    x1, y1 = size * module_size, size * module_size
-    add_quad([(x0,y0,z0),(x1,y0,z0),(x1,y1,z0),(x0,y1,z0)], (0,0,-1))
-    add_quad([(x0,y0,z0),(x0,y0,base_thickness),(x1,y0,base_thickness),(x1,y0,z0)], (0,-1,0))
-    add_quad([(x1,y0,z0),(x1,y0,base_thickness),(x1,y1,base_thickness),(x1,y1,z0)], (1,0,0))
-    add_quad([(x1,y1,z0),(x1,y1,base_thickness),(x0,y1,base_thickness),(x0,y1,z0)], (0,1,0))
-    add_quad([(x0,y1,z0),(x0,y1,base_thickness),(x0,y0,base_thickness),(x0,y0,z0)], (-1,0,0))
+
+    def add_tri(v1, v2, v3, normal):
+        triangles.append((normal, v1, v2, v3))
+
+    def add_box(x0, y0, z0, x1, y1, z1):
+        """Add a watertight box (12 triangles)."""
+        # Top face
+        add_tri((x0,y0,z1),(x1,y0,z1),(x1,y1,z1),(0,0,1))
+        add_tri((x0,y0,z1),(x1,y1,z1),(x0,y1,z1),(0,0,1))
+        # Bottom face
+        add_tri((x0,y0,z0),(x1,y1,z0),(x1,y0,z0),(0,0,-1))
+        add_tri((x0,y0,z0),(x0,y1,z0),(x1,y1,z0),(0,0,-1))
+        # Front face (y0)
+        add_tri((x0,y0,z0),(x1,y0,z0),(x1,y0,z1),(0,-1,0))
+        add_tri((x0,y0,z0),(x1,y0,z1),(x0,y0,z1),(0,-1,0))
+        # Back face (y1)
+        add_tri((x0,y1,z0),(x0,y1,z1),(x1,y1,z1),(0,1,0))
+        add_tri((x0,y1,z0),(x1,y1,z1),(x1,y1,z0),(0,1,0))
+        # Left face (x0)
+        add_tri((x0,y0,z0),(x0,y1,z0),(x0,y1,z1),(-1,0,0))
+        add_tri((x0,y0,z0),(x0,y1,z1),(x0,y0,z1),(-1,0,0))
+        # Right face (x1)
+        add_tri((x1,y0,z0),(x1,y0,z1),(x1,y1,z1),(1,0,0))
+        add_tri((x1,y0,z0),(x1,y1,z1),(x1,y1,z0),(1,0,0))
+
+    # Base plate (full size, 1mm thick)
+    total_w = size * module_size
+    add_box(0, 0, 0, total_w, total_w, base_h)
+
+    # Raised code area (1mm tall on top of base)
+    min_row, max_row = size, 0
+    min_col, max_col = size, 0
+    for r in range(size):
+        for c in range(size):
+            if matrix[r][c]:
+                min_row = min(min_row, r)
+                max_row = max(max_row, r)
+                min_col = min(min_col, c)
+                max_col = max(max_col, c)
+
+    if max_row >= min_row and max_col >= min_col:
+        code_x0 = min_col * module_size
+        code_y0 = min_row * module_size
+        code_x1 = (max_col + 1) * module_size
+        code_y1 = (max_row + 1) * module_size
+        add_box(code_x0, code_y0, base_h, code_x1, code_y1, total_h)
+
     filepath = os.path.join(app.config['OUTPUT_FOLDER'], filename)
     with open(filepath, 'wb') as f:
         f.write(b'\x00' * 80)
