@@ -5,44 +5,46 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>QR Code to 3D STL Generator</title>
 <style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
 *{margin:0;padding:0;box-sizing:border-box}
-body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#1a1a2e;color:#eee;min-height:100vh;display:flex;justify-content:center;align-items:center}
+body{font-family:'Inter',sans-serif;background:#111111;color:#e0e0e0;min-height:100vh;display:flex;justify-content:center;align-items:center}
 .container{max-width:700px;width:90%;padding:2rem}
-h1{text-align:center;margin-bottom:.5rem;color:#00d4ff}
-.subtitle{text-align:center;color:#666;margin-bottom:2rem;font-size:.9rem}
-.section{background:rgba(255,255,255,.03);border-radius:12px;padding:1.5rem;margin-bottom:1.5rem}
-.section h2{color:#00d4ff;font-size:1.1rem;margin-bottom:1rem;display:flex;align-items:center;gap:.5rem}
-.section h2 .badge{background:#00d4ff;color:#1a1a2e;padding:.2rem .5rem;border-radius:4px;font-size:.7rem}
-.upload-area{border:2px dashed #444;border-radius:12px;padding:2rem;text-align:center;cursor:pointer;transition:border-color .3s,background .3s}
-.upload-area:hover,.upload-area.dragover{border-color:#00d4ff;background:rgba(0,212,255,.05)}
-.upload-area p{margin:.5rem 0;color:#aaa}
-.upload-area .icon{font-size:2.5rem;margin-bottom:.5rem}
+h1{text-align:center;margin-bottom:.5rem;color:#ffffff;font-weight:700;font-size:1.8rem;letter-spacing:-.02em}
+.subtitle{text-align:center;color:#666;margin-bottom:2.5rem;font-size:.85rem;font-weight:300}
+.section{background:#1a1a1a;border:1px solid #2a2a2a;border-radius:12px;padding:1.5rem;margin-bottom:1.5rem}
+.section h2{color:#cccccc;font-size:1rem;font-weight:600;margin-bottom:1rem;display:flex;align-items:center;gap:.5rem}
+.section h2 .badge{background:#333;color:#999;padding:.2rem .6rem;border-radius:4px;font-size:.65rem;font-weight:500;text-transform:uppercase;letter-spacing:.05em}
+.upload-area{border:2px dashed #333;border-radius:12px;padding:2.5rem;text-align:center;cursor:pointer;transition:all .2s ease}
+.upload-area:hover,.upload-area.dragover{border-color:#555;background:rgba(255,255,255,.02)}
+.upload-area p{margin:.5rem 0;color:#666;font-size:.9rem}
+.upload-area .icon{font-size:2.5rem;margin-bottom:.5rem;opacity:.5}
 #file-input{display:none}
-.btn{display:inline-block;background:#00d4ff;color:#1a1a2e;padding:.75rem 1.5rem;border:none;border-radius:8px;font-size:1rem;font-weight:600;cursor:pointer;margin-top:.5rem;transition:all .3s;text-decoration:none}
-.btn:hover{background:#00b8d9;transform:translateY(-1px)}
-.btn-green{background:#00ff88;color:#1a1a2e}
-.btn-green:hover{background:#00cc6a}
-.btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
+.btn{display:inline-block;background:#333;color:#e0e0e0;padding:.75rem 1.5rem;border:1px solid #444;border-radius:8px;font-size:.9rem;font-weight:500;cursor:pointer;margin-top:.5rem;transition:all .2s ease;text-decoration:none;font-family:'Inter',sans-serif}
+.btn:hover{background:#444;border-color:#555;transform:translateY(-1px)}
+.btn-primary{background:#e0e0e0;color:#111;border-color:#e0e0e0}
+.btn-primary:hover{background:#fff;border-color:#fff}
+.btn-green{background:#2a2a2a;color:#ccc;border-color:#3a3a3a}
+.btn-green:hover{background:#3a3a3a;color:#fff}
+.btn:disabled{opacity:.4;cursor:not-allowed;transform:none}
 .status{margin-top:1rem;padding:1rem;border-radius:8px;display:none}
-.status.success{display:block;background:rgba(0,255,136,.1);border:1px solid #0f8}
-.status.error{display:block;background:rgba(255,50,50,.1);border:1px solid #f55}
+.status.success{display:block;background:rgba(255,255,255,.05);border:1px solid #333;color:#ccc}
+.status.error{display:block;background:rgba(255,80,80,.08);border:1px solid #553333;color:#ff9999}
 .results{margin-top:1rem}
 .results ul{list-style:none;padding:0}
-.results li{padding:.75rem;background:rgba(255,255,255,.05);border-radius:6px;margin:.5rem 0;display:flex;justify-content:space-between;align-items:center}
-.results li .info{font-size:.85rem;color:#888}
-.results a{color:#00d4ff;text-decoration:none;font-weight:500}
-.results a:hover{text-decoration:underline}
+.results li{padding:.75rem;background:#1a1a1a;border:1px solid #2a2a2a;border-radius:8px;margin:.5rem 0;display:flex;justify-content:space-between;align-items:center}
+.results li .info{font-size:.8rem;color:#555;font-weight:300}
+.results a{color:#aaa;text-decoration:none;font-weight:500;transition:color .2s}
+.results a:hover{color:#fff}
 .btn-row{display:flex;gap:1rem;margin-top:1rem;flex-wrap:wrap}
 
-/* Progress Bar Styles */
-.progress-container{margin-top:1rem;display:none}
+.progress-container{margin-top:1.5rem;display:none}
 .progress-container.active{display:block}
-.progress-bar-bg{background:rgba(255,255,255,.1);border-radius:10px;height:24px;overflow:hidden;position:relative}
-.progress-bar-fill{background:linear-gradient(90deg,#00d4ff,#00ff88);height:100%;border-radius:10px;transition:width 0.3s ease;width:0%;min-width:0%}
-.progress-bar-fill.complete{background:linear-gradient(90deg,#00ff88,#00cc6a)}
-.progress-text{position:absolute;top:0;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;font-size:.8rem;font-weight:600;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.5)}
-.progress-info{display:flex;justify-content:space-between;margin-top:.5rem;font-size:.85rem;color:#aaa}
-.progress-info .current-file{color:#00d4ff;font-style:italic}
+.progress-bar-bg{background:#1a1a1a;border:1px solid #2a2a2a;border-radius:10px;height:28px;overflow:hidden;position:relative}
+.progress-bar-fill{background:linear-gradient(90deg,#555,#888);height:100%;border-radius:10px;transition:width 0.3s ease;width:0%;min-width:0%}
+.progress-bar-fill.complete{background:linear-gradient(90deg,#888,#aaa)}
+.progress-text{position:absolute;top:0;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;font-size:.8rem;font-weight:600;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.8)}
+.progress-info{display:flex;justify-content:space-between;margin-top:.5rem;font-size:.8rem;color:#555;font-weight:300}
+.progress-info .current-file{color:#888;font-style:italic}
 </style>
 </head>
 <body>
@@ -51,14 +53,14 @@ h1{text-align:center;margin-bottom:.5rem;color:#00d4ff}
 <p class="subtitle">Generate 3D printable QR codes from spreadsheet data</p>
 
 <div class="section">
-<h2><span class="badge">UPLOAD</span> Upload a Spreadsheet</h2>
+<h2><span class="badge">Upload</span> Spreadsheet</h2>
 <div class="upload-area" id="drop-zone">
 <div class="icon">&#x1F4C1;</div>
 <p>Drop your Excel file here or click to browse</p>
-<p style="font-size:.8rem;color:#666">Supports .xlsx and .xls</p>
+<p style="font-size:.75rem;color:#444">Supports .xlsx and .xls</p>
 <input type="file" id="file-input" accept=".xlsx,.xls">
 </div>
-<button class="btn" id="upload-btn" style="display:none">Generate 3MF Files</button>
+<button class="btn btn-primary" id="upload-btn" style="display:none">Generate 3MF Files</button>
 </div>
 
 <div class="progress-container" id="progress-container">
@@ -102,7 +104,7 @@ dropZone.addEventListener('drop',e=>{e.preventDefault();dropZone.classList.remov
 fileInput.addEventListener('change',e=>{if(e.target.files.length){selectedFile=e.target.files[0];showSelected()}});
 
 function showSelected(){
-  dropZone.innerHTML='<div class="icon">&#x2705;</div><p>'+selectedFile.name+'</p><p style="font-size:.8rem;color:#666">Click to change file</p>';
+  dropZone.innerHTML='<div class="icon">&#x2705;</div><p>'+selectedFile.name+'</p><p style="font-size:.75rem;color:#444">Click to change file</p>';
   uploadBtn.style.display='inline-block';
 }
 
@@ -127,14 +129,12 @@ async function pollProgress(){
   try{
     const res=await fetch('/progress');
     const data=await res.json();
-    
     if(data.total>0){
       const pct=Math.round((data.current/data.total)*100);
       progressFill.style.width=pct+'%';
       progressText.textContent=pct+'%';
       progressCount.textContent=data.current+' of '+data.total;
       currentFileSpan.textContent=data.current_file?'Processing: '+data.current_file:'';
-      
       if(data.status==='done'){
         progressFill.classList.add('complete');
         progressText.textContent='100% ✓';
@@ -174,7 +174,6 @@ uploadBtn.addEventListener('click',async()=>{
   uploadBtn.disabled=true;
   uploadBtn.textContent='⏳ Generating...';
   startProgressPolling();
-  
   try{
     const res=await fetch('/upload',{method:'POST',body:fd});
     const data=await res.json();

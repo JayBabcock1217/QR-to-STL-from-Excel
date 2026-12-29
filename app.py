@@ -39,33 +39,25 @@ def sanitize_filename(name):
 
 
 def extract_qr_data_from_spreadsheet(filepath):
-    """Extract QR data from each row of the spreadsheet.
-    Reads Asset Name, Asset ID, and Classification Name columns.
-    Skips the header row (row 1).
-    """
+    """Extract QR data from each row of the spreadsheet."""
     wb = load_workbook(filepath, data_only=True)
     qr_data_list = []
 
-    # Only process the first sheet
     sheet = wb.worksheets[0]
 
     for row_idx, row in enumerate(sheet.iter_rows(), start=1):
-        # Skip header row
         if row_idx == 1:
             continue
 
         row_values = [cell.value for cell in row]
 
-        # Extract the three fields
         asset_name = str(row_values[0]).strip() if len(row_values) > 0 and row_values[0] else None
         asset_id = str(row_values[1]).strip() if len(row_values) > 1 and row_values[1] else None
         classification = str(row_values[2]).strip() if len(row_values) > 2 and row_values[2] else None
 
-        # Skip if no asset name
         if not asset_name:
             continue
 
-        # Build QR data string
         qr_lines = []
         qr_lines.append(f"Asset Name: {asset_name}")
         if asset_id:
@@ -75,7 +67,6 @@ def extract_qr_data_from_spreadsheet(filepath):
 
         qr_data = '\n'.join(qr_lines)
 
-        # Build filename: AssetName_AssetID
         if asset_id:
             filename_base = f"{sanitize_filename(asset_name)}_{sanitize_filename(asset_id)}"
         else:
@@ -168,7 +159,7 @@ def _mesh_xml(verts, faces):
 
 def generate_qr_3mf(matrix, module_size=2.0, base_h=1.0, code_h=1.0,
                     filename="qr_code.3mf"):
-    """Generate a manifold 3MF with base plate and QR relief"""
+    """Generate a manifold 3MF with base plate (slot 1) and QR relief (slot 2)"""
     size = len(matrix)
     total_w = size * module_size
 
@@ -187,21 +178,22 @@ def generate_qr_3mf(matrix, module_size=2.0, base_h=1.0, code_h=1.0,
     base_xml = _mesh_xml(base_verts, base_faces)
     top_xml = _mesh_xml(top_verts, top_faces)
 
+    # Material slot 1 = base plate, Material slot 2 = QR relief (raised portion)
     model_xml = f'''<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xml:lang="en-US"
         xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
   <resources>
-    <object id="1" type="model" name="Base" pid="1">
+    <object id="1" type="model" name="Base_Plate" pid="1">
       {base_xml}
     </object>
-    <object id="2" type="model" name="Top" pid="2">
+    <object id="2" type="model" name="QR_Relief" pid="2">
       {top_xml}
     </object>
     <basematerials id="1">
-      <base name="White" displaycolor="#FFFFFFFF" />
+      <base name="Slot1_Base" displaycolor="#FFFFFFFF" />
     </basematerials>
     <basematerials id="2">
-      <base name="Black" displaycolor="#FF000000" />
+      <base name="Slot2_Relief" displaycolor="#FF000000" />
     </basematerials>
   </resources>
   <build>
@@ -245,7 +237,6 @@ def index():
 
 @app.route('/progress')
 def get_progress():
-    """Return current progress state as JSON"""
     with progress_lock:
         return jsonify({
             'current': progress_state['current'],
@@ -257,7 +248,6 @@ def get_progress():
 
 @app.route('/upload', methods=['POST'])
 def upload():
-    """Upload and process a spreadsheet file"""
     if 'file' not in request.files:
         return jsonify({'error': 'No file provided'}), 400
     file = request.files['file']
