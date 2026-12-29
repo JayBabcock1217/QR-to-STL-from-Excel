@@ -2,15 +2,30 @@ import os
 import zipfile
 import io
 import qrcode
-from flask import Flask, request, jsonify, render_template, send_from_directory, send_file
+import threading
+from flask import Flask, request, jsonify, render_template, send_from_directory, send_file, Response
 from openpyxl import load_workbook
 from werkzeug.utils import secure_filename
+import re
+import json
 
 app = Flask(__name__)
 app.config['UPLOAD_FOLDER'] = 'uploads'
 app.config['OUTPUT_FOLDER'] = 'output'
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024
 ALLOWED_EXTENSIONS = {'xlsx', 'xls'}
+
+# Your spreadsheet path
+SPREADSHEET_PATH = r"C:\Users\JayBP\OneDrive\Desktop\Presto\3D QR Code Generator\Codes\Copy of ReportOutput-HXELX ASSETS.xlsx"
+
+# Global progress state
+progress_state = {
+    'current': 0,
+    'total': 0,
+    'status': 'idle',
+    'current_file': '',
+    'lock': threading.Lock()
+}
 
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 os.makedirs(app.config['OUTPUT_FOLDER'], exist_ok=True)
@@ -20,16 +35,47 @@ def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
-def extract_qr_data(filepath):
+def sanitize_filename(name):
+    """Remove invalid characters from filename"""
+    name = re.sub(r'[<>:"/\\|?*]', '', name)
+    name = name.replace(' ', '_')
+    return name[:50]
+
+
+def extract_qr_data_from_row(row_data):
+    """Extract QR data from a row - looks for the first substantial string"""
+    for cell_value in row_data:
+        if cell_value and isinstance(cell_value, str) and len(cell_value.strip()) > 3:
+            return cell_value.strip()
+    return None
+
+
+def extract_qr_data_from_spreadsheet(filepath):
+    """Extract QR data from each row of the spreadsheet"""
     wb = load_workbook(filepath, data_only=True)
-    qr_strings = []
+    qr_data_list = []
+
     for sheet in wb.worksheets:
-        for row in sheet.iter_rows():
-            for cell in row:
-                if cell.value and isinstance(cell.value, str) and len(cell.value) > 3:
-                    qr_strings.append(cell.value)
+        for row_idx, row in enumerate(sheet.iter_rows(), start=1):
+            row_values = [cell.value for cell in row]
+            qr_data = extract_qr_data_from_row(row_values)
+
+            if qr_data:
+                asset_name = None
+                for val in row_values:
+                    if val and isinstance(val, str) and len(val) > 2:
+                        asset_name = val
+                        break
+
+                qr_data_list.append({
+                    'data': qr_data,
+                    'name': sanitize_filename(asset_name) if asset_name else f"row_{row_idx}",
+                    'row': row_idx,
+                    'sheet': sheet.title
+                })
+
     wb.close()
-    return qr_strings
+    return qr_data_list
 
 
 def generate_qr_matrix(data):
@@ -41,20 +87,16 @@ def generate_qr_matrix(data):
 
 
 def _merge_runs(matrix):
-    """Merge horizontal runs of dark modules into rectangles to avoid
-    coincident interior faces (which create non-manifold edges).
-    Returns a list of (col0, row0, col1, row1) inclusive cell ranges."""
+    """Merge horizontal runs of dark modules into rectangles"""
     size = len(matrix)
     used = [[False] * size for _ in range(size)]
     rects = []
     for r in range(size):
         for c in range(size):
             if matrix[r][c] and not used[r][c]:
-                # extend right while dark and unused
                 c1 = c
                 while c1 + 1 < size and matrix[r][c1 + 1] and not used[r][c1 + 1]:
                     c1 += 1
-                # extend down while the entire run row is dark and unused
                 r1 = r
                 while r1 + 1 < size and all(
                         matrix[r1 + 1][cc] and not used[r1 + 1][cc]
@@ -68,25 +110,24 @@ def _merge_runs(matrix):
 
 
 def _box_tris(x0, y0, z0, x1, y1, z1):
-    """12 outward-facing triangles of an axis-aligned box (vertex triples)."""
+    """12 outward-facing triangles of an axis-aligned box"""
     v = [
-        (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),  # bottom 0-3
-        (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1),  # top 4-7
+        (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+        (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1),
     ]
-    # indices per face (CCW outward)
     faces = [
-        (0, 2, 1), (0, 3, 2),          # bottom
-        (4, 5, 6), (4, 6, 7),          # top
-        (0, 1, 5), (0, 5, 4),          # front (y0)
-        (2, 3, 7), (2, 7, 6),          # back (y1)
-        (1, 2, 6), (1, 6, 5),          # right (x1)
-        (3, 0, 4), (3, 4, 7),          # left (x0)
+        (0, 2, 1), (0, 3, 2),
+        (4, 5, 6), (4, 6, 7),
+        (0, 1, 5), (0, 5, 4),
+        (2, 3, 7), (2, 7, 6),
+        (1, 2, 6), (1, 6, 5),
+        (3, 0, 4), (3, 4, 7),
     ]
     return [(v[a], v[b], v[c]) for (a, b, c) in faces]
 
 
 def _mesh_from_tris(tris):
-    """Build deduplicated (vertices, faces) index arrays."""
+    """Build deduplicated (vertices, faces) index arrays"""
     verts = []
     index = {}
     faces = []
@@ -113,22 +154,13 @@ def _mesh_xml(verts, faces):
 
 def generate_qr_3mf(matrix, module_size=2.0, base_h=1.0, code_h=1.0,
                     filename="qr_code.3mf"):
-    """Generate a manifold 3MF with two objects:
-       - Base plate (full footprint) -> WHITE
-       - Top relief (merged dark-module rects, sitting ON the base) -> BLACK
-    Adjacent dark modules are merged into rectangles and each rect is a single
-    watertight box, so there are no coincident interior faces / non-manifold
-    edges. The top boxes rest exactly on the base top surface (z = base_h),
-    sharing that plane, which slicers read as a single fused solid."""
+    """Generate a manifold 3MF with base plate and QR relief"""
     size = len(matrix)
     total_w = size * module_size
 
-    # Base: full footprint plate (single watertight box)
     base_tris = _box_tris(0, 0, 0, total_w, total_w, base_h)
     base_verts, base_faces = _mesh_from_tris(base_tris)
 
-    # Top: one watertight box per merged rectangle of dark modules,
-    # sitting directly on the base (z0 = base_h) so geometry is continuous.
     top_tris = []
     for (c0, r0, c1, r1) in _merge_runs(matrix):
         x0 = c0 * module_size
@@ -184,13 +216,73 @@ def generate_qr_3mf(matrix, module_size=2.0, base_h=1.0, code_h=1.0,
     return filepath
 
 
+def update_progress(current, total, status='processing', current_file=''):
+    with progress_state['lock']:
+        progress_state['current'] = current
+        progress_state['total'] = total
+        progress_state['status'] = status
+        progress_state['current_file'] = current_file
+
+
 @app.route('/')
 def index():
     return render_template('index.html')
 
 
+@app.route('/progress')
+def get_progress():
+    """Return current progress state as JSON"""
+    with progress_state['lock']:
+        return jsonify(dict(progress_state))
+
+
+@app.route('/generate-from-spreadsheet', methods=['POST'])
+def generate_from_spreadsheet():
+    """Generate QR codes from the local spreadsheet"""
+    if not os.path.exists(SPREADSHEET_PATH):
+        return jsonify({
+            'error': f'Spreadsheet not found at: {SPREADSHEET_PATH}'
+        }), 404
+
+    try:
+        qr_data_list = extract_qr_data_from_spreadsheet(SPREADSHEET_PATH)
+
+        if not qr_data_list:
+            return jsonify({'error': 'No QR data found in spreadsheet'}), 400
+
+        total = len(qr_data_list)
+        update_progress(0, total, 'processing')
+
+        generated = []
+        for idx, item in enumerate(qr_data_list):
+            update_progress(idx + 1, total, 'processing', item['name'])
+            matrix = generate_qr_matrix(item['data'])
+            filename = f"{item['name']}.3mf"
+            generate_qr_3mf(matrix, filename=filename)
+            generated.append({
+                'filename': filename,
+                'data_preview': item['data'][:50] + '...' if len(item['data']) > 50 else item['data'],
+                'sheet': item['sheet'],
+                'row': item['row']
+            })
+
+        update_progress(total, total, 'done')
+
+        return jsonify({
+            'status': 'success',
+            'count': len(generated),
+            'total': total,
+            'files': generated
+        })
+
+    except Exception as e:
+        update_progress(0, 0, 'error')
+        return jsonify({'error': str(e)}), 500
+
+
 @app.route('/upload', methods=['POST'])
 def upload():
+    """Upload and process a spreadsheet file"""
     if 'file' not in request.files:
         return jsonify({'error': 'No file provided'}), 400
     file = request.files['file']
@@ -200,15 +292,31 @@ def upload():
         filename = secure_filename(file.filename)
         filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
         file.save(filepath)
-        qr_strings = extract_qr_data(filepath)
+
+        qr_data_list = extract_qr_data_from_spreadsheet(filepath)
+
+        total = len(qr_data_list)
+        update_progress(0, total, 'processing')
+
         generated = []
-        for i, qr_data in enumerate(qr_strings):
-            matrix = generate_qr_matrix(qr_data)
-            name = f"qr_{i + 1}.3mf"
-            generate_qr_3mf(matrix, filename=name)
-            generated.append(name)
-        return jsonify({'status': 'success', 'qr_codes_found': len(qr_strings),
-                        'files': generated})
+        for idx, item in enumerate(qr_data_list):
+            update_progress(idx + 1, total, 'processing', item['name'])
+            matrix = generate_qr_matrix(item['data'])
+            filename = f"{item['name']}.3mf"
+            generate_qr_3mf(matrix, filename=filename)
+            generated.append({
+                'filename': filename,
+                'data_preview': item['data'][:50] + '...' if len(item['data']) > 50 else item['data']
+            })
+
+        update_progress(total, total, 'done')
+
+        return jsonify({
+            'status': 'success',
+            'count': len(generated),
+            'total': total,
+            'files': generated
+        })
     return jsonify({'error': 'Invalid file type'}), 400
 
 
