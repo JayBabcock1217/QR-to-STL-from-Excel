@@ -183,18 +183,16 @@ def generate_qr_3mf(matrix, module_size=2.0, base_h=1.0, code_h=1.0,
 <model unit="millimeter" xml:lang="en-US"
         xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
   <resources>
-    <object id="1" type="model" name="Base_Plate" pid="1">
-      {base_xml}
-    </object>
-    <object id="2" type="model" name="QR_Relief" pid="2">
-      {top_xml}
-    </object>
     <basematerials id="1">
       <base name="Slot1_Base" displaycolor="#FFFFFFFF" />
-    </basematerials>
-    <basematerials id="2">
       <base name="Slot2_Relief" displaycolor="#FF000000" />
     </basematerials>
+    <object id="1" type="model" name="Base_Plate" pid="1" pindex="0">
+      {base_xml}
+    </object>
+    <object id="2" type="model" name="QR_Relief" pid="1" pindex="1">
+      {top_xml}
+    </object>
   </resources>
   <build>
     <item objectid="1" />
