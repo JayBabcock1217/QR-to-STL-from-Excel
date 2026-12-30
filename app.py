@@ -1,12 +1,15 @@
 import os
 import zipfile
 import io
+import math
 import qrcode
 import threading
 from flask import Flask, request, jsonify, render_template, send_from_directory, send_file
 from openpyxl import load_workbook
 from werkzeug.utils import secure_filename
 import re
+from fontTools.ttLib import TTFont
+from fontTools.pens.basePen import BasePen
 
 app = Flask(__name__)
 app.config['UPLOAD_FOLDER'] = 'uploads'
@@ -14,28 +17,156 @@ app.config['OUTPUT_FOLDER'] = 'output'
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024
 ALLOWED_EXTENSIONS = {'xlsx', 'xls'}
 
-# Global progress state
-progress_state = {
-    'current': 0,
-    'total': 0,
-    'status': 'idle',
-    'current_file': ''
-}
-progress_lock = threading.Lock()
+FONT_PATH = '/usr/share/fonts/TTF/DejaVuSans-Bold.ttf'
+FONT_SIZE = 4.0  # mm cap height for text
 
-os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
-os.makedirs(app.config['OUTPUT_FOLDER'], exist_ok=True)
+# Cache font data to avoid reloading on every glyph
+_font_cache = {}
 
 
-def allowed_file(filename):
-    return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+def _get_font():
+    if 'font' not in _font_cache:
+        _font_cache['font'] = TTFont(FONT_PATH)
+        _font_cache['cmap'] = _font_cache['font'].getBestCmap()
+        _font_cache['glyf'] = _font_cache['font']['glyf']
+        _font_cache['hmtx'] = _font_cache['font']['hmtx']
+        _font_cache['upem'] = _font_cache['font']['head'].unitsPerEm
+    return _font_cache
 
 
-def sanitize_filename(name):
-    """Remove invalid characters from filename"""
-    name = re.sub(r'[<>:"/\\|?*]', '', name)
-    name = name.replace(' ', '_')
-    return name[:80]
+class FlatteningPen(BasePen):
+    """Pen that flattens all curves to line segments."""
+
+    def __init__(self, scale):
+        super().__init__(None)
+        self.scale = scale
+        self.contours = []
+        self.current = []
+
+    def _moveTo(self, pt):
+        self.current = [pt]
+
+    def _lineTo(self, pt):
+        self.current.append(pt)
+
+    def _qCurveToOne(self, control, anchor):
+        start = self.current[-1]
+        for t in [0.33, 0.66, 1.0]:
+            mt = 1 - t
+            x = mt * mt * start[0] + 2 * mt * t * control[0] + t * t * anchor[0]
+            y = mt * mt * start[1] + 2 * mt * t * control[1] + t * t * anchor[1]
+            self.current.append((x, y))
+
+    def _curveToOne(self, cp1, cp2, anchor):
+        start = self.current[-1]
+        for t in [0.25, 0.5, 0.75, 1.0]:
+            mt = 1 - t
+            x = mt ** 3 * start[0] + 3 * mt ** 2 * t * cp1[0] + 3 * mt * t ** 2 * cp2[0] + t ** 3 * anchor[0]
+            y = mt ** 3 * start[1] + 3 * mt ** 2 * t * cp1[1] + 3 * mt * t ** 2 * cp2[1] + t ** 3 * anchor[1]
+            self.current.append((x, y))
+
+    def _closePath(self):
+        if self.current:
+            self.contours.append([(x * self.scale, y * self.scale) for x, y in self.current])
+            self.current = []
+
+    def _endPath(self):
+        if self.current:
+            self.contours.append([(x * self.scale, y * self.scale) for x, y in self.current])
+            self.current = []
+
+
+def _font_glyph_to_contours(char, font_size=FONT_SIZE):
+    """Convert a font glyph to polygon contours using fontTools"""
+    cache = _get_font()
+    cmap = cache['cmap']
+    glyf_table = cache['glyf']
+    hmtx = cache['hmtx']
+    upem = cache['upem']
+
+    if ord(char) not in cmap:
+        return [], 0
+
+    glyph_name = cmap[ord(char)]
+    advance_width = hmtx[glyph_name][0]
+
+    glyph = glyf_table[glyph_name]
+    if glyph.numberOfContours <= 0:
+        return [], advance_width * font_size / upem
+
+    scale = font_size / upem
+    pen = FlatteningPen(scale)
+    glyph.draw(pen, glyf_table)
+
+    # Filter out tiny/degenerate contours
+    valid_contours = []
+    for contour in pen.contours:
+        if len(contour) >= 3:
+            valid_contours.append(contour)
+
+    return valid_contours, advance_width * scale
+
+
+def _generate_text_geometry(text, font_size=FONT_SIZE):
+    """Generate text geometry as a list of triangles"""
+    all_contours = []
+    x_offset = 0.0
+
+    for char in text:
+        contours, advance = _font_glyph_to_contours(char, font_size=font_size)
+        # Offset contours
+        for contour in contours:
+            all_contours.append([(x + x_offset, y) for x, y in contour])
+        x_offset += advance + font_size * 0.05  # small kerning
+
+    if not all_contours:
+        return [], 0
+
+    # Extrude from 0 to 2mm (flush with base)
+    z_bottom = 0
+    z_top = 2.0
+
+    tris = _contour_to_triangles(all_contours, z_bottom, z_top)
+    total_width = x_offset
+
+    return tris, total_width
+
+
+def _contour_to_triangles(contours, z_bottom, z_top):
+    """Convert 2D contours to 3D triangle mesh (extruded solid)"""
+    tris = []
+    for contour in contours:
+        if len(contour) < 3:
+            continue
+
+        n = len(contour)
+        # Generate side walls
+        for i in range(n):
+            j = (i + 1) % n
+            x0, y0 = contour[i]
+            x1, y1 = contour[j]
+
+            # Skip degenerate edges
+            if abs(x1 - x0) < 1e-6 and abs(y1 - y0) < 1e-6:
+                continue
+
+            # Side wall (two triangles)
+            tris.append(((x0, y0, z_bottom), (x1, y1, z_bottom), (x1, y1, z_top)))
+            tris.append(((x0, y0, z_bottom), (x1, y1, z_top), (x0, y0, z_top)))
+
+        # Top cap - fan triangulation (facing up)
+        for i in range(1, n - 1):
+            tris.append(((contour[0][0], contour[0][1], z_top),
+                        (contour[i][0], contour[i][1], z_top),
+                        (contour[i + 1][0], contour[i + 1][1], z_top)))
+
+        # Bottom cap - fan triangulation (facing down)
+        for i in range(1, n - 1):
+            tris.append(((contour[0][0], contour[0][1], z_bottom),
+                        (contour[i + 1][0], contour[i + 1][1], z_bottom),
+                        (contour[i][0], contour[i][1], z_bottom)))
+
+    return tris
 
 
 def extract_qr_data_from_spreadsheet(filepath):
@@ -76,11 +207,19 @@ def extract_qr_data_from_spreadsheet(filepath):
             'data': qr_data,
             'name': filename_base,
             'row': row_idx,
-            'sheet': sheet.title
+            'sheet': sheet.title,
+            'asset_name': asset_name
         })
 
     wb.close()
     return qr_data_list
+
+
+def sanitize_filename(name):
+    """Remove invalid characters from filename"""
+    name = re.sub(r'[<>:"/\\|?*]', '', name)
+    name = name.replace(' ', '_')
+    return name[:80]
 
 
 def generate_qr_matrix(data):
@@ -157,26 +296,116 @@ def _mesh_xml(verts, faces):
     return f'<mesh><vertices>{vxml}</vertices><triangles>{fxml}</triangles></mesh>'
 
 
-def generate_qr_3mf(matrix, module_size=2.0, base_h=1.0, code_h=1.0,
-                    filename="qr_code.3mf"):
-    """Generate a manifold 3MF with base plate (slot 1) and QR relief (slot 2)"""
+def _hole_cylinder_tris(cx, cy, z0, z1, radius, segments=32):
+    """Generate triangles for a cylindrical hole (inverted normals for boolean subtraction)"""
+    tris = []
+    for i in range(segments):
+        a0 = 2 * math.pi * i / segments
+        a1 = 2 * math.pi * (i + 1) / segments
+        x0 = cx + radius * math.cos(a0)
+        y0 = cy + radius * math.sin(a0)
+        x1 = cx + radius * math.cos(a1)
+        y1 = cy + radius * math.sin(a1)
+
+        # Invert normals (face inward for hole subtraction)
+        # Top cap (facing down)
+        tris.append(((cx, cy, z1), (x0, y0, z1), (x1, y1, z1)))
+        # Bottom cap (facing up)
+        tris.append(((cx, cy, z0), (x1, y1, z0), (x0, y0, z0)))
+        # Side walls (facing inward)
+        tris.append(((x0, y0, z0), (x1, y1, z0), (x1, y1, z1)))
+        tris.append(((x0, y0, z0), (x1, y1, z1), (x0, y0, z1)))
+    return tris
+
+
+def _base_with_holes_tris(total_w, total_h, base_h, hole_radius, hole_cx_top, hole_cy_top, hole_cx_bot, hole_cy_bot):
+    """Generate the base plate with two mounting holes"""
+    tris = []
+
+    # Outer box
+    tris.extend(_box_tris(0, 0, 0, total_w, total_h, base_h))
+
+    # Top hole (inverted cylinder)
+    tris.extend(_hole_cylinder_tris(hole_cx_top, hole_cy_top, 0, base_h, hole_radius))
+
+    # Bottom hole (inverted cylinder)
+    tris.extend(_hole_cylinder_tris(hole_cx_bot, hole_cy_bot, 0, base_h, hole_radius))
+
+    return tris
+
+
+def generate_qr_3mf(matrix, module_size=2.0, base_h=2.0,
+                    filename="qr_code.3mf", label_text=None):
+    """Generate a manifold 3MF with base plate (slot 1/white) and QR relief + text (slot 2/black).
+
+    - Base plate: 2mm total height (flush)
+    - QR code: same level as base (0.2mm thin layer for filament distinction)
+    - Mounting holes: 1/4-20 screw clearance (6.35mm dia) - one top-center, one bottom-center
+    - Text label: below QR, same black filament, flush at 2mm
+    """
     size = len(matrix)
     total_w = size * module_size
 
-    base_tris = _box_tris(0, 0, 0, total_w, total_w, base_h)
+    # Mounting hole parameters
+    # 1/4-20 screw clearance = 6.35mm (0.250") diameter
+    hole_radius = 6.35 / 2  # 3.175mm radius
+    hole_margin = 5.0  # distance from edge to hole center
+
+    # Calculate text geometry
+    text_tris = []
+    text_width = 0
+
+    if label_text:
+        text_tris, text_width = _generate_text_geometry(label_text, font_size=FONT_SIZE)
+
+    # Total plate dimensions
+    text_gap = 2.0  # gap between QR and text
+    if label_text and text_tris:
+        total_h = total_w + text_gap + FONT_SIZE
+    else:
+        total_h = total_w
+
+    # Mounting hole positions: one on top edge center, one on bottom edge center
+    hole_cx = total_w / 2
+    hole_cy_top = total_h - hole_radius - hole_margin  # near top edge
+    hole_cy_bot = hole_radius + hole_margin  # near bottom edge
+
+    # Generate base plate with holes
+    base_tris = _base_with_holes_tris(total_w, total_h, base_h, hole_radius,
+                                       hole_cx, hole_cy_top, hole_cx, hole_cy_bot)
     base_verts, base_faces = _mesh_from_tris(base_tris)
 
+    # QR code - thin layer on top of base for filament distinction
     top_tris = []
+    qr_z = base_h
+    qr_extra = 0.2  # thin layer so slicer sees different surface
     for (c0, r0, c1, r1) in _merge_runs(matrix):
         x0 = c0 * module_size
         y0 = r0 * module_size
         x1 = (c1 + 1) * module_size
         y1 = (r1 + 1) * module_size
-        top_tris.extend(_box_tris(x0, y0, base_h, x1, y1, base_h + code_h))
+        top_tris.extend(_box_tris(x0, y0, qr_z, x1, y1, qr_z + qr_extra))
     top_verts, top_faces = _mesh_from_tris(top_tris)
+
+    # Text geometry - flush at 2mm (same level as QR top)
+    if text_tris:
+        text_verts, text_faces = _mesh_from_tris(text_tris)
+    else:
+        text_verts, text_faces = [], []
 
     base_xml = _mesh_xml(base_verts, base_faces)
     top_xml = _mesh_xml(top_verts, top_faces)
+    text_xml = _mesh_xml(text_verts, text_faces) if text_verts else ''
+
+    # Build text object XML if we have text
+    text_object_xml = ''
+    text_build_item = ''
+    if text_verts:
+        text_object_xml = f'''
+    <object id="3" type="model" name="Text_Label" pid="1" pindex="1">
+      {text_xml}
+    </object>'''
+        text_build_item = '\n    <item objectid="3" />'
 
     model_xml = f'''<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xml:lang="en-US"
@@ -194,11 +423,11 @@ def generate_qr_3mf(matrix, module_size=2.0, base_h=1.0, code_h=1.0,
     </object>
     <object id="2" type="model" name="QR_Relief" pid="1" pindex="1">
       {top_xml}
-    </object>
+    </object>{text_object_xml}
   </resources>
   <build>
     <item objectid="1" />
-    <item objectid="2" />
+    <item objectid="2" />{text_build_item}
   </build>
 </model>'''
 
@@ -228,6 +457,23 @@ def update_progress(current, total, status='processing', current_file=''):
         progress_state['total'] = total
         progress_state['status'] = status
         progress_state['current_file'] = current_file
+
+
+# Global progress state
+progress_state = {
+    'current': 0,
+    'total': 0,
+    'status': 'idle',
+    'current_file': ''
+}
+progress_lock = threading.Lock()
+
+os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+os.makedirs(app.config['OUTPUT_FOLDER'], exist_ok=True)
+
+
+def allowed_file(filename):
+    return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
 @app.route('/')
@@ -268,7 +514,7 @@ def upload():
             update_progress(idx + 1, total, 'processing', item['name'])
             matrix = generate_qr_matrix(item['data'])
             filename = f"{item['name']}.3mf"
-            generate_qr_3mf(matrix, filename=filename)
+            generate_qr_3mf(matrix, filename=filename, label_text=item['asset_name'])
             generated.append({
                 'filename': filename,
                 'data_preview': item['data'][:50] + '...' if len(item['data']) > 50 else item['data']
