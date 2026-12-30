@@ -187,7 +187,7 @@ def generate_qr_3mf(matrix, module_size=2.0, base_h=1.0, code_h=1.0,
   <resources>
     <basematerials id="1">
       <base name="Slot_1" displaycolor="#FFFFFFFF" />
-      <base name="Slot_2" displaycolor="#FF000000" />
+      <base name="Slot_2" displaycolor="#000000FF" />
     </basematerials>
     <object id="1" type="model" name="Base_Plate" pid="1" pindex="0">
       {base_xml}
