@@ -17,7 +17,41 @@ app.config['OUTPUT_FOLDER'] = 'output'
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024
 ALLOWED_EXTENSIONS = {'xlsx', 'xls'}
 
-FONT_PATH = '/usr/share/fonts/TTF/DejaVuSans-Bold.ttf'
+import platform
+
+def _find_font():
+    """Find a suitable bold font across platforms."""
+    candidates = []
+    system = platform.system()
+    if system == 'Windows':
+        fonts_dir = os.environ.get('WINDIR', r'C:\Windows') + '\\Fonts'
+        candidates = [
+            os.path.join(fonts_dir, 'arialbd.ttf'),
+            os.path.join(fonts_dir, 'calibrib.ttf'),
+            os.path.join(fonts_dir, 'segoeuib.ttf'),
+            os.path.join(fonts_dir, 'georgiab.ttf'),
+            os.path.join(fonts_dir, 'verdanab.ttf'),
+        ]
+    elif system == 'Darwin':
+        candidates = [
+            '/Library/Fonts/Arial Bold.ttf',
+            '/System/Library/Fonts/Supplemental/Arial Bold.ttf',
+            '/System/Library/Fonts/Supplemental/Georgia Bold.ttf',
+        ]
+    else:
+        candidates = [
+            '/usr/share/fonts/TTF/DejaVuSans-Bold.ttf',
+            '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+            '/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf',
+        ]
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    raise FileNotFoundError(
+        f"No suitable bold font found. Tried: {candidates}"
+    )
+
+FONT_PATH = _find_font()
 FONT_SIZE = 4.0  # mm cap height for text
 
 # Cache font data to avoid reloading on every glyph
