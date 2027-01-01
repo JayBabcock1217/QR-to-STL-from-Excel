@@ -330,40 +330,96 @@ def _mesh_xml(verts, faces):
     return f'<mesh><vertices>{vxml}</vertices><triangles>{fxml}</triangles></mesh>'
 
 
-def _hole_cylinder_tris(cx, cy, z0, z1, radius, segments=32):
-    """Generate triangles for a cylindrical hole (inverted normals for boolean subtraction)"""
-    tris = []
+def _circle_contour(cx, cy, radius, segments=32):
+    """Generate a circle as a list of (x, y) points"""
+    pts = []
     for i in range(segments):
-        a0 = 2 * math.pi * i / segments
-        a1 = 2 * math.pi * (i + 1) / segments
-        x0 = cx + radius * math.cos(a0)
-        y0 = cy + radius * math.sin(a0)
-        x1 = cx + radius * math.cos(a1)
-        y1 = cy + radius * math.sin(a1)
-
-        # Invert normals (face inward for hole subtraction)
-        # Top cap (facing down)
-        tris.append(((cx, cy, z1), (x0, y0, z1), (x1, y1, z1)))
-        # Bottom cap (facing up)
-        tris.append(((cx, cy, z0), (x1, y1, z0), (x0, y0, z0)))
-        # Side walls (facing inward)
-        tris.append(((x0, y0, z0), (x1, y1, z0), (x1, y1, z1)))
-        tris.append(((x0, y0, z0), (x1, y1, z1), (x0, y0, z1)))
-    return tris
+        a = 2 * math.pi * i / segments
+        pts.append((cx + radius * math.cos(a), cy + radius * math.sin(a)))
+    return pts
 
 
-def _base_with_holes_tris(total_w, total_h, base_h, hole_radius, hole_cx_top, hole_cy_top, hole_cx_bot, hole_cy_bot):
-    """Generate the base plate with two mounting holes"""
+def _plate_with_hole_tris(plate_w, plate_h, plate_z, holes, segments=32):
+    """
+    Generate a flat plate with circular holes cut out.
+    holes = list of (cx, cy, radius)
+    This creates proper triangulation with holes using a strip approach.
+    """
     tris = []
 
-    # Outer box
-    tris.extend(_box_tris(0, 0, 0, total_w, total_h, base_h))
+    if not holes:
+        # Simple rectangle - no holes
+        tris.extend(_box_tris(0, 0, 0, plate_w, plate_h, plate_z))
+        return tris
 
-    # Top hole (inverted cylinder)
-    tris.extend(_hole_cylinder_tris(hole_cx_top, hole_cy_top, 0, base_h, hole_radius))
+    # Generate plate outline (rectangle) as top and bottom faces with holes
+    # For simplicity, we create the top face by subdividing around holes
+    # and skip triangles that fall inside holes
 
-    # Bottom hole (inverted cylinder)
-    tris.extend(_hole_cylinder_tris(hole_cx_bot, hole_cy_bot, 0, base_h, hole_radius))
+    # Build top and bottom faces using a grid-based approach
+    # that respects holes
+
+    # First, create the rectangular boundary
+    # Then for each triangle candidate, check if its centroid is inside a hole
+
+    def point_in_circle(px, py, cx, cy, r):
+        return (px - cx) ** 2 + (py - cy) ** 2 < r ** 2
+
+    def centroid_in_hole(cx, cy):
+        for (hx, hy, hr) in holes:
+            if point_in_circle(cx, cy, hx, hy, hr):
+                return True
+        return False
+
+    # Subdivide the plate into a grid fine enough to approximate holes
+    # Use resolution based on hole size
+    res = max(plate_w, plate_h) / 60  # ~60 divisions across
+    nx = max(int(plate_w / res), 20)
+    ny = max(int(plate_h / res), 20)
+
+    dx = plate_w / nx
+    dy = plate_h / ny
+
+    for i in range(nx):
+        for j in range(ny):
+            x0 = i * dx
+            y0 = j * dy
+            x1 = (i + 1) * dx
+            y1 = (j + 1) * dy
+
+            # Triangle 1: bottom-left
+            cx1 = (x0 + x0 + x1) / 3
+            cy1 = (y0 + y0 + y1) / 3
+            if not centroid_in_hole(cx1, cy1):
+                # Top face
+                tris.append(((x0, y0, plate_z), (x1, y0, plate_z), (x1, y1, plate_z)))
+                # Bottom face
+                tris.append(((x0, y0, 0), (x1, y1, 0), (x0, y0 + dy, 0)))
+                # Fix: bottom face vertices
+                tris[-1] = ((x0, y0, 0), (x1, y1, 0), (x0, y1, 0))
+
+            # Triangle 2: top-right
+            cx2 = (x1 + x1 + x0) / 3
+            cy2 = (y1 + y1 + y0) / 3
+            if not centroid_in_hole(cx2, cy2):
+                # Top face
+                tris.append(((x0, y0, plate_z), (x1, y1, plate_z), (x0, y1, plate_z)))
+                # Bottom face
+                tris[-1] = ((x0, y0, 0), (x0, y1, 0), (x1, y1, 0))
+
+    # Now add hole walls (cylindrical surfaces facing inward)
+    for (hx, hy, hr) in holes:
+        for i in range(segments):
+            a0 = 2 * math.pi * i / segments
+            a1 = 2 * math.pi * (i + 1) / segments
+            px0 = hx + hr * math.cos(a0)
+            py0 = hy + hr * math.sin(a0)
+            px1 = hx + hr * math.cos(a1)
+            py1 = hy + hr * math.sin(a1)
+
+            # Wall facing inward (toward center)
+            tris.append(((px0, py0, 0), (px1, py1, 0), (px1, py1, plate_z)))
+            tris.append(((px0, py0, 0), (px1, py1, plate_z), (px0, py0, plate_z)))
 
     return tris
 
@@ -374,11 +430,11 @@ def generate_qr_3mf(matrix, module_size=2.0, base_h=2.0,
 
     - Base plate: 2mm total height (flush)
     - QR code: same level as base (0.2mm thin layer for filament distinction)
-    - Mounting holes: 1/4-20 screw clearance (6.35mm dia) - one top-center, one bottom-center
-    - Text label: below QR, same black filament, flush at 2mm
+    - Mounting holes: 1/4-20 screw clearance (6.35mm dia) - one top, one bottom on outer edge
+    - Text label: below QR, same black filament, flush at 2mm, centered
     """
     size = len(matrix)
-    total_w = size * module_size
+    qr_w = size * module_size
 
     # Mounting hole parameters
     # 1/4-20 screw clearance = 6.35mm (0.250") diameter
@@ -386,46 +442,72 @@ def generate_qr_3mf(matrix, module_size=2.0, base_h=2.0,
     hole_margin = 5.0  # distance from edge to hole center
 
     # Calculate text geometry
-    text_tris = []
+    text_tris_raw = []
     text_width = 0
 
     if label_text:
-        text_tris, text_width = _generate_text_geometry(label_text, font_size=FONT_SIZE)
+        text_tris_raw, text_width = _generate_text_geometry(label_text, font_size=FONT_SIZE)
 
     # Total plate dimensions
-    text_gap = 2.0  # gap between QR and text
-    if label_text and text_tris:
-        total_h = total_w + text_gap + FONT_SIZE
+    text_gap = 3.0  # gap between QR and text
+    has_text = label_text and text_width > 0
+    if has_text:
+        total_h = qr_w + text_gap + FONT_SIZE + 10  # extra padding
     else:
-        total_h = total_w
+        total_h = qr_w + 10  # padding top and bottom
 
-    # Mounting hole positions: one on top edge center, one on bottom edge center
-    hole_cx = total_w / 2
-    hole_cy_top = total_h - hole_radius - hole_margin  # near top edge
-    hole_cy_bot = hole_radius + hole_margin  # near bottom edge
+    # Add padding on sides for holes
+    side_padding = hole_radius + hole_margin + 2  # space for holes on sides
+    total_w = qr_w + 2 * side_padding
 
-    # Generate base plate with holes
-    base_tris = _base_with_holes_tris(total_w, total_h, base_h, hole_radius,
-                                       hole_cx, hole_cy_top, hole_cx, hole_cy_bot)
+    # Mounting hole positions: one on top-center, one on bottom-center of outer edge
+    # Place them on the left and right outer edges, centered vertically
+    hole_cx_left = hole_margin + hole_radius
+    hole_cx_right = total_w - hole_margin - hole_radius
+    hole_cy_top = total_h - hole_margin - hole_radius
+    hole_cy_bot = hole_margin + hole_radius
+
+    holes = [
+        (hole_cx_left, hole_cy_top, hole_radius),
+        (hole_cx_right, hole_cy_bot, hole_radius),
+    ]
+
+    # Generate base plate with holes (actual holes cut out)
+    base_tris = _plate_with_hole_tris(total_w, total_h, base_h, holes)
     base_verts, base_faces = _mesh_from_tris(base_tris)
 
     # QR code - thin layer on top of base for filament distinction
+    # Center the QR on the plate
+    qr_offset_x = (total_w - qr_w) / 2
+    qr_offset_y = (total_h - qr_w) / 2 + (text_gap + FONT_SIZE) / 2 if has_text else (total_h - qr_w) / 2
+
     top_tris = []
     qr_z = base_h
     qr_extra = 0.2  # thin layer so slicer sees different surface
     for (c0, r0, c1, r1) in _merge_runs(matrix):
-        x0 = c0 * module_size
-        y0 = r0 * module_size
-        x1 = (c1 + 1) * module_size
-        y1 = (r1 + 1) * module_size
+        x0 = qr_offset_x + c0 * module_size
+        y0 = qr_offset_y + r0 * module_size
+        x1 = qr_offset_x + (c1 + 1) * module_size
+        y1 = qr_offset_y + (r1 + 1) * module_size
         top_tris.extend(_box_tris(x0, y0, qr_z, x1, y1, qr_z + qr_extra))
     top_verts, top_faces = _mesh_from_tris(top_tris)
 
-    # Text geometry - flush at 2mm (same level as QR top)
-    if text_tris:
-        text_verts, text_faces = _mesh_from_tris(text_tris)
-    else:
-        text_verts, text_faces = [], []
+    # Text geometry - flush at 2mm, centered horizontally below QR
+    text_verts, text_faces = [], []
+    if has_text:
+        # Center text horizontally on the plate
+        text_offset_x = (total_w - text_width) / 2
+        # Place text below QR code
+        text_offset_y = qr_offset_y - text_gap - FONT_SIZE
+
+        # Offset text triangles
+        offset_tris = []
+        for tri in text_tris_raw:
+            offset_tris.append(tuple(
+                (p[0] + text_offset_x, p[1] + text_offset_y, p[2])
+                for p in tri
+            ))
+        text_verts, text_faces = _mesh_from_tris(offset_tris)
 
     base_xml = _mesh_xml(base_verts, base_faces)
     top_xml = _mesh_xml(top_verts, top_faces)
