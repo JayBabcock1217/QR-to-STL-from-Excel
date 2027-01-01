@@ -8,6 +8,8 @@ from flask import Flask, request, jsonify, render_template, send_from_directory,
 from openpyxl import load_workbook
 from werkzeug.utils import secure_filename
 import re
+import numpy as np
+from manifold3d import Manifold, Mesh
 from fontTools.ttLib import TTFont
 from fontTools.pens.basePen import BasePen
 
@@ -330,121 +332,26 @@ def _mesh_xml(verts, faces):
 
 def _generate_plate_with_holes(plate_w, plate_h, plate_z, holes, segments=64):
     """
-    Generate a flat plate with actual circular holes using proper 
-    polygon triangulation with holes.
-    
-    Uses a strip-based approach: for each row of the grid, we create
-    horizontal strips that skip over hole regions entirely.
+    Generate a flat plate with holes using manifold3d boolean subtraction.
+    Returns (verts, faces) index arrays for a guaranteed-manifold mesh.
     """
-    if not holes:
-        return _box_tris(0, 0, 0, plate_w, plate_h, plate_z)
+    # Build plate as a box solid
+    plate = Manifold.cube([plate_w, plate_h, plate_z])
 
-    tris = []
-    
-    # Use a fine grid but with proper hole handling
-    grid_step = 0.5  # 0.5mm grid for smooth holes
-    nx = int(math.ceil(plate_w / grid_step))
-    ny = int(math.ceil(plate_h / grid_step))
-    
-    # For each grid cell, determine if it's inside a hole
-    def point_in_hole(x, y, margin=0.0):
-        """Check if point is inside any hole (with margin for safety)"""
+    if holes:
+        # Build one cylinder solid per hole and subtract
         for (hx, hy, hr) in holes:
-            dist_sq = (x - hx) ** 2 + (y - hy) ** 2
-            if dist_sq < (hr + margin) ** 2:
-                return True
-        return False
-    
-    # Build the top and bottom faces by creating quads that avoid holes
-    # We'll use a different approach: create the plate boundary first,
-    # then cut out holes by creating circular boundaries
-    
-    # For each grid cell, if it's NOT in a hole, add it
-    for iy in range(ny):
-        for ix in range(nx):
-            # Get cell corners
-            x0 = ix * grid_step
-            y0 = iy * grid_step
-            x1 = min((ix + 1) * grid_step, plate_w)
-            y1 = min((iy + 1) * grid_step, plate_h)
-            
-            # Cell center
-            cx = (x0 + x1) / 2
-            cy = (y0 + y1) / 2
-            
-            # Skip if center is in a hole
-            if point_in_hole(cx, cy):
-                continue
-            
-            # Check if any corner is in a hole - if so, skip entire cell
-            # to avoid partial cells that create bad geometry
-            skip = False
-            for (px, py) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]:
-                if point_in_hole(px, py):
-                    skip = True
-                    break
-            if skip:
-                continue
-            
-            # Add top face quad (z = plate_z)
-            tris.append(((x0, y0, plate_z), (x1, y0, plate_z), (x1, y1, plate_z)))
-            tris.append(((x0, y0, plate_z), (x1, y1, plate_z), (x0, y1, plate_z)))
-            
-            # Add bottom face quad (z = 0)
-            tris.append(((x0, y0, 0), (x1, y1, 0), (x1, y0, 0)))
-            tris.append(((x0, y0, 0), (x0, y1, 0), (x1, y1, 0)))
-    
-    # Add outer boundary walls
-    # Bottom edge (y=0)
-    for ix in range(nx):
-        x0 = ix * grid_step
-        x1 = min((ix + 1) * grid_step, plate_w)
-        if point_in_hole((x0 + x1) / 2, 0):
-            continue
-        tris.append(((x0, 0, 0), (x1, 0, 0), (x1, 0, plate_z)))
-        tris.append(((x0, 0, 0), (x1, 0, plate_z), (x0, 0, plate_z)))
-    
-    # Top edge (y=plate_h)
-    for ix in range(nx):
-        x0 = ix * grid_step
-        x1 = min((ix + 1) * grid_step, plate_w)
-        if point_in_hole((x0 + x1) / 2, plate_h):
-            continue
-        tris.append(((x0, plate_h, 0), (x1, plate_h, 0), (x1, plate_h, plate_z)))
-        tris.append(((x0, plate_h, 0), (x1, plate_h, plate_z), (x0, plate_h, plate_z)))
-    
-    # Left edge (x=0)
-    for iy in range(ny):
-        y0 = iy * grid_step
-        y1 = min((iy + 1) * grid_step, plate_h)
-        if point_in_hole(0, (y0 + y1) / 2):
-            continue
-        tris.append(((0, y0, 0), (0, y0, plate_z), (0, y1, plate_z)))
-        tris.append(((0, y0, 0), (0, y1, plate_z), (0, y1, 0)))
-    
-    # Right edge (x=plate_w)
-    for iy in range(ny):
-        y0 = iy * grid_step
-        y1 = min((iy + 1) * grid_step, plate_h)
-        if point_in_hole(plate_w, (y0 + y1) / 2):
-            continue
-        tris.append(((plate_w, y0, 0), (plate_w, y1, 0), (plate_w, y1, plate_z)))
-        tris.append(((plate_w, y0, 0), (plate_w, y1, plate_z), (plate_w, y0, plate_z)))
-    
-    # Add cylindrical walls for each hole
-    for (hx, hy, hr) in holes:
-        for i in range(segments):
-            a0 = 2 * math.pi * i / segments
-            a1 = 2 * math.pi * (i + 1) / segments
-            px0 = hx + hr * math.cos(a0)
-            py0 = hy + hr * math.sin(a0)
-            px1 = hx + hr * math.cos(a1)
-            py1 = hy + hr * math.sin(a1)
-            # Wall faces (normal pointing outward from solid = inward to hole)
-            tris.append(((px0, py0, 0), (px1, py1, 0), (px1, py1, plate_z)))
-            tris.append(((px0, py0, 0), (px1, py1, plate_z), (px0, py0, plate_z)))
-    
-    return tris
+            # Cylinder centered at origin, taller than plate to ensure clean cut
+            cyl = Manifold.cylinder(plate_z + 2.0, hr, hr, segments)
+            # Move so cylinder center axis is at (hx, hy), spanning z -1 to plate_z+1
+            cyl = cyl.translate([hx, hy, -1.0])
+            plate = plate - cyl
+
+    # Extract mesh from the resulting manifold
+    mesh = plate.to_mesh()
+    verts = [tuple(v) for v in mesh.vert_properties]
+    faces = [tuple(t) for t in mesh.tri_verts]
+    return verts, faces
 
 
 def generate_qr_3mf(matrix, module_size=2.0, base_h=2.0,
@@ -511,9 +418,8 @@ def generate_qr_3mf(matrix, module_size=2.0, base_h=2.0,
         (hole_cx_right, hole_cy, hole_radius),
     ]
 
-    # Generate base plate with holes
-    base_tris = _generate_plate_with_holes(total_w, total_h, base_h, holes)
-    base_verts, base_faces = _mesh_from_tris(base_tris)
+    # Generate base plate with holes (real boolean subtraction)
+    base_verts, base_faces = _generate_plate_with_holes(total_w, total_h, base_h, holes)
 
     # QR code - thin layer on top for filament distinction
     qr_offset_x = (total_w - qr_w) / 2
