@@ -4,3 +4,4 @@ qrcode>=7.4.0
 numpy>=1.24.0
 Pillow>=9.5.0
 fonttools>=4.47.0
+mapbox-earcut>=1.0.0

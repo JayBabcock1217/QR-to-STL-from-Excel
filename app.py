@@ -333,125 +333,138 @@ def _point_in_circle(px, py, cx, cy, r):
 def _generate_plate_with_holes(plate_w, plate_h, plate_z, holes, segments=32):
     """
     Generate a flat plate with actual circular holes cut out.
-    Uses a grid-based approach: subdivide the plate into cells,
-    skip cells that are fully inside a hole, and add hole walls.
+    Uses mapbox_earcut for proper polygon triangulation with holes,
+    then extrudes to create a manifold 3D mesh.
     """
-    tris = []
-
     if not holes:
-        tris.extend(_box_tris(0, 0, 0, plate_w, plate_h, plate_z))
+        return _box_tris(0, 0, 0, plate_w, plate_h, plate_z)
+
+    try:
+        import mapbox_earcut as earcut
+        import numpy as np
+        
+        # Build vertex array: outer boundary + hole boundaries
+        verts_list = []
+        rings = []
+        
+        # Outer boundary (CCW winding)
+        verts_list.extend([[0, 0], [plate_w, 0], [plate_w, plate_h], [0, plate_h]])
+        
+        # Hole boundaries (CW winding - opposite to outer)
+        for (hx, hy, hr) in holes:
+            for i in range(segments):
+                a = -2 * math.pi * i / segments  # CW winding
+                verts_list.append([hx + hr * math.cos(a), hy + hr * math.sin(a)])
+            # Cumulative end index for this ring
+            rings.append(len(verts_list))
+        
+        verts_array = np.array(verts_list, dtype=np.float64)
+        rings_array = np.array(rings, dtype=np.uint32)
+        
+        tri_indices = earcut.triangulate_float64(verts_array, rings_array)
+        
+        tris = []
+        for i in range(0, len(tri_indices), 3):
+            ia, ib, ic = tri_indices[i], tri_indices[i+1], tri_indices[i+2]
+            ax, ay = verts_list[ia][0], verts_list[ia][1]
+            bx, by = verts_list[ib][0], verts_list[ib][1]
+            cx, cy = verts_list[ic][0], verts_list[ic][1]
+            # Top face (facing up, CCW when viewed from above)
+            tris.append(((ax, ay, plate_z), (bx, by, plate_z), (cx, cy, plate_z)))
+            # Bottom face (facing down, reverse winding)
+            tris.append(((ax, ay, 0), (cx, cy, 0), (bx, by, 0)))
+        
+        # Outer boundary walls
+        outer_pts = [(0, 0), (plate_w, 0), (plate_w, plate_h), (0, plate_h)]
+        n = len(outer_pts)
+        for i in range(n):
+            j = (i + 1) % n
+            x0, y0 = outer_pts[i]
+            x1, y1 = outer_pts[j]
+            tris.append(((x0, y0, 0), (x1, y1, 0), (x1, y1, plate_z)))
+            tris.append(((x0, y0, 0), (x1, y1, plate_z), (x0, y0, plate_z)))
+        
+        # Hole walls (cylindrical surfaces)
+        for (hx, hy, hr) in holes:
+            for i in range(segments):
+                a0 = -2 * math.pi * i / segments
+                a1 = -2 * math.pi * (i + 1) / segments
+                px0 = hx + hr * math.cos(a0)
+                py0 = hy + hr * math.sin(a0)
+                px1 = hx + hr * math.cos(a1)
+                py1 = hy + hr * math.sin(a1)
+                # Wall facing outward from hole center
+                tris.append(((px0, py0, 0), (px0, py0, plate_z), (px1, py1, plate_z)))
+                tris.append(((px0, py0, 0), (px1, py1, plate_z), (px1, py1, 0)))
+        
         return tris
-
-    # Strategy: Create the plate as a grid of quads, skipping those
-    # that fall entirely within a hole. Then add cylindrical walls.
-
-    # Grid resolution
-    grid_x = max(20, int(plate_w / 2))
-    grid_y = max(20, int(plate_h / 2))
+        
+    except ImportError:
+        # Fallback: use a simple approach with grid subdivision
+        pass
+    
+    # Fallback grid approach
+    tris = []
+    grid_x = max(40, int(plate_w / 1.5))
+    grid_y = max(40, int(plate_h / 1.5))
     cell_w = plate_w / grid_x
     cell_h = plate_h / grid_y
-
-    # Generate grid vertices
-    grid_verts = []
-    for iy in range(grid_y + 1):
-        row = []
-        for ix in range(grid_x + 1):
-            x = ix * cell_w
-            y = iy * cell_h
-            # Snap vertices that are near a hole edge to the hole circle
-            for (hx, hy, hr) in holes:
-                dist = math.sqrt((x - hx) ** 2 + (y - hy) ** 2)
-                if abs(dist - hr) < cell_w * 0.6:
-                    # Project onto circle
-                    if dist > 1e-6:
-                        scale = hr / dist
-                        x = hx + (x - hx) * scale
-                        y = hy + (y - hy) * scale
-                    else:
-                        x = hx + hr
-                        y = hy
-            row.append((x, y))
-        grid_verts.append(row)
-
-    # Generate top and bottom faces, skipping cells inside holes
+    
     for iy in range(grid_y):
         for ix in range(grid_x):
-            # Get cell center
             cx = (ix + 0.5) * cell_w
             cy = (iy + 0.5) * cell_h
-
-            # Check if center is inside any hole
             in_hole = False
             for (hx, hy, hr) in holes:
-                if _point_in_circle(cx, cy, hx, hy, hr):
+                if (cx - hx)**2 + (cy - hy)**2 < hr * hr:
                     in_hole = True
                     break
             if in_hole:
                 continue
-
-            # Get four corners
-            v00 = grid_verts[iy][ix]
-            v10 = grid_verts[iy][ix + 1]
-            v01 = grid_verts[iy + 1][ix]
-            v11 = grid_verts[iy + 1][ix + 1]
-
-            # Top face (facing up)
-            tris.append(((v00[0], v00[1], plate_z),
-                        (v11[0], v11[1], plate_z),
-                        (v10[0], v10[1], plate_z)))
-            tris.append(((v00[0], v00[1], plate_z),
-                        (v01[0], v01[1], plate_z),
-                        (v11[0], v11[1], plate_z)))
-
-            # Bottom face (facing down)
-            tris.append(((v00[0], v00[1], 0),
-                        (v10[0], v10[1], 0),
-                        (v11[0], v11[1], 0)))
-            tris.append(((v00[0], v00[1], 0),
-                        (v11[0], v11[1], 0),
-                        (v01[0], v01[1], 0)))
-
-    # Add plate side walls (outer boundary)
-    # Bottom edge
+            
+            x0 = ix * cell_w
+            y0 = iy * cell_h
+            x1 = (ix + 1) * cell_w
+            y1 = (iy + 1) * cell_h
+            
+            # Top face
+            tris.append(((x0, y0, plate_z), (x1, y1, plate_z), (x1, y0, plate_z)))
+            tris.append(((x0, y0, plate_z), (x0, y1, plate_z), (x1, y1, plate_z)))
+            # Bottom face
+            tris.append(((x0, y0, 0), (x1, y0, 0), (x1, y1, 0)))
+            tris.append(((x0, y0, 0), (x1, y1, 0), (x0, y1, 0)))
+    
+    # Outer walls
     for ix in range(grid_x):
-        v0 = grid_verts[0][ix]
-        v1 = grid_verts[0][ix + 1]
-        tris.append(((v0[0], v0[1], 0), (v1[0], v1[1], 0), (v1[0], v1[1], plate_z)))
-        tris.append(((v0[0], v0[1], 0), (v1[0], v1[1], plate_z), (v0[0], v0[1], plate_z)))
-    # Top edge
-    for ix in range(grid_x):
-        v0 = grid_verts[grid_y][ix]
-        v1 = grid_verts[grid_y][ix + 1]
-        tris.append(((v0[0], v0[1], 0), (v0[0], v0[1], plate_z), (v1[0], v1[1], plate_z)))
-        tris.append(((v0[0], v0[1], 0), (v1[0], v1[1], plate_z), (v1[0], v1[1], 0)))
-    # Left edge
+        x0, x1 = ix * cell_w, (ix + 1) * cell_w
+        tris.append(((x0, 0, 0), (x1, 0, 0), (x1, 0, plate_z)))
+        tris.append(((x0, 0, 0), (x1, 0, plate_z), (x0, 0, plate_z)))
+        
+        tris.append(((x0, plate_h, 0), (x0, plate_h, plate_z), (x1, plate_h, plate_z)))
+        tris.append(((x0, plate_h, 0), (x1, plate_h, plate_z), (x1, plate_h, 0)))
+    
     for iy in range(grid_y):
-        v0 = grid_verts[iy][0]
-        v1 = grid_verts[iy + 1][0]
-        tris.append(((v0[0], v0[1], 0), (v0[0], v0[1], plate_z), (v1[0], v1[1], plate_z)))
-        tris.append(((v0[0], v0[1], 0), (v1[0], v1[1], plate_z), (v1[0], v1[1], 0)))
-    # Right edge
-    for iy in range(grid_y):
-        v0 = grid_verts[iy][grid_x]
-        v1 = grid_verts[iy + 1][grid_x]
-        tris.append(((v0[0], v0[1], 0), (v1[0], v1[1], 0), (v1[0], v1[1], plate_z)))
-        tris.append(((v0[0], v0[1], 0), (v1[0], v1[1], plate_z), (v0[0], v0[1], plate_z)))
-
-    # Add cylindrical walls for each hole
+        y0, y1 = iy * cell_h, (iy + 1) * cell_h
+        tris.append(((0, y0, 0), (0, y0, plate_z), (0, y1, plate_z)))
+        tris.append(((0, y0, 0), (0, y1, plate_z), (0, y1, 0)))
+        
+        tris.append(((plate_w, y0, 0), (plate_w, y1, 0), (plate_w, y1, plate_z)))
+        tris.append(((plate_w, y0, 0), (plate_w, y1, plate_z), (plate_w, y0, plate_z)))
+    
+    # Hole walls
     for (hx, hy, hr) in holes:
         for i in range(segments):
-            a0 = 2 * math.pi * i / segments
-            a1 = 2 * math.pi * (i + 1) / segments
+            a0 = -2 * math.pi * i / segments
+            a1 = -2 * math.pi * (i + 1) / segments
             px0 = hx + hr * math.cos(a0)
             py0 = hy + hr * math.sin(a0)
             px1 = hx + hr * math.cos(a1)
             py1 = hy + hr * math.sin(a1)
-
-            # Wall facing inward (normals point toward center)
-            tris.append(((px0, py0, 0), (px1, py1, 0), (px1, py1, plate_z)))
-            tris.append(((px0, py0, 0), (px1, py1, plate_z), (px0, py0, plate_z)))
-
+            tris.append(((px0, py0, 0), (px0, py0, plate_z), (px1, py1, plate_z)))
+            tris.append(((px0, py0, 0), (px1, py1, plate_z), (px1, py1, 0)))
+    
     return tris
+
 
 
 def generate_qr_3mf(matrix, module_size=2.0, base_h=2.0,
