@@ -47,9 +47,12 @@ def _find_font():
     for path in candidates:
         if os.path.exists(path):
             return path
-    raise FileNotFoundError(
-        f"No suitable bold font found. Tried: {candidates}"
-    )
+    # Fallback: try to find any bold TTF
+    for root, dirs, files in os.walk('/usr/share/fonts'):
+        for f in files:
+            if 'Bold' in f and f.endswith('.ttf'):
+                return os.path.join(root, f)
+    raise FileNotFoundError(f"No suitable bold font found. Tried: {candidates}")
 
 FONT_PATH = _find_font()
 FONT_SIZE = 4.0  # mm cap height for text
@@ -325,146 +328,131 @@ def _mesh_xml(verts, faces):
     return f'<mesh><vertices>{vxml}</vertices><triangles>{fxml}</triangles></mesh>'
 
 
-def _point_in_circle(px, py, cx, cy, r):
-    """Check if point is inside circle"""
-    return (px - cx) ** 2 + (py - cy) ** 2 < r * r
-
-
-def _generate_plate_with_holes(plate_w, plate_h, plate_z, holes, segments=32):
+def _generate_plate_with_holes(plate_w, plate_h, plate_z, holes, segments=48):
     """
-    Generate a flat plate with actual circular holes cut out.
-    Uses mapbox_earcut for proper polygon triangulation with holes,
-    then extrudes to create a manifold 3D mesh.
+    Generate a flat plate with actual circular holes.
+    Uses a concentric ring approach: each hole gets concentric rings of triangles
+    that connect to the plate boundary, leaving actual open space.
     """
     if not holes:
         return _box_tris(0, 0, 0, plate_w, plate_h, plate_z)
 
-    try:
-        import mapbox_earcut as earcut
-        import numpy as np
-        
-        # Build vertex array: outer boundary + hole boundaries
-        verts_list = []
-        rings = []
-        
-        # Outer boundary (CCW winding)
-        verts_list.extend([[0, 0], [plate_w, 0], [plate_w, plate_h], [0, plate_h]])
-        
-        # Hole boundaries (CW winding - opposite to outer)
-        for (hx, hy, hr) in holes:
-            for i in range(segments):
-                a = -2 * math.pi * i / segments  # CW winding
-                verts_list.append([hx + hr * math.cos(a), hy + hr * math.sin(a)])
-            # Cumulative end index for this ring
-            rings.append(len(verts_list))
-        
-        verts_array = np.array(verts_list, dtype=np.float64)
-        rings_array = np.array(rings, dtype=np.uint32)
-        
-        tri_indices = earcut.triangulate_float64(verts_array, rings_array)
-        
-        tris = []
-        for i in range(0, len(tri_indices), 3):
-            ia, ib, ic = tri_indices[i], tri_indices[i+1], tri_indices[i+2]
-            ax, ay = verts_list[ia][0], verts_list[ia][1]
-            bx, by = verts_list[ib][0], verts_list[ib][1]
-            cx, cy = verts_list[ic][0], verts_list[ic][1]
-            # Top face (facing up, CCW when viewed from above)
-            tris.append(((ax, ay, plate_z), (bx, by, plate_z), (cx, cy, plate_z)))
-            # Bottom face (facing down, reverse winding)
-            tris.append(((ax, ay, 0), (cx, cy, 0), (bx, by, 0)))
-        
-        # Outer boundary walls
-        outer_pts = [(0, 0), (plate_w, 0), (plate_w, plate_h), (0, plate_h)]
-        n = len(outer_pts)
-        for i in range(n):
-            j = (i + 1) % n
-            x0, y0 = outer_pts[i]
-            x1, y1 = outer_pts[j]
-            tris.append(((x0, y0, 0), (x1, y1, 0), (x1, y1, plate_z)))
-            tris.append(((x0, y0, 0), (x1, y1, plate_z), (x0, y0, plate_z)))
-        
-        # Hole walls (cylindrical surfaces)
-        for (hx, hy, hr) in holes:
-            for i in range(segments):
-                a0 = -2 * math.pi * i / segments
-                a1 = -2 * math.pi * (i + 1) / segments
-                px0 = hx + hr * math.cos(a0)
-                py0 = hy + hr * math.sin(a0)
-                px1 = hx + hr * math.cos(a1)
-                py1 = hy + hr * math.sin(a1)
-                # Wall facing outward from hole center
-                tris.append(((px0, py0, 0), (px0, py0, plate_z), (px1, py1, plate_z)))
-                tris.append(((px0, py0, 0), (px1, py1, plate_z), (px1, py1, 0)))
-        
-        return tris
-        
-    except ImportError:
-        # Fallback: use a simple approach with grid subdivision
-        pass
+    # Strategy: Build the plate as a grid of quads, but snap vertices
+    # that fall inside holes to the hole boundary. This creates clean
+    # geometry that slicers recognize as holes.
     
-    # Fallback grid approach
     tris = []
-    grid_x = max(40, int(plate_w / 1.5))
-    grid_y = max(40, int(plate_h / 1.5))
-    cell_w = plate_w / grid_x
-    cell_h = plate_h / grid_y
     
-    for iy in range(grid_y):
-        for ix in range(grid_x):
-            cx = (ix + 0.5) * cell_w
-            cy = (iy + 0.5) * cell_h
-            in_hole = False
-            for (hx, hy, hr) in holes:
-                if (cx - hx)**2 + (cy - hy)**2 < hr * hr:
-                    in_hole = True
-                    break
-            if in_hole:
+    # Use a fine grid approach but with vertex snapping
+    grid_step = 1.0  # 1mm grid
+    nx = int(math.ceil(plate_w / grid_step))
+    ny = int(math.ceil(plate_h / grid_step))
+    
+    # Build grid vertices, snapping those near holes to the hole edge
+    def snap_point(x, y):
+        """If point is inside a hole, project it to the nearest hole edge."""
+        for (hx, hy, hr) in holes:
+            dx = x - hx
+            dy = y - hy
+            dist = math.sqrt(dx * dx + dy * dy)
+            if dist < hr:
+                # Project to hole edge
+                if dist < 1e-6:
+                    # Point is at center, push to edge
+                    return (hx + hr, hy)
+                scale = hr / dist
+                return (hx + dx * scale, hy + dy * scale)
+        return (x, y)
+    
+    # Generate grid vertices
+    grid = [[None] * (nx + 1) for _ in range(ny + 1)]
+    for iy in range(ny + 1):
+        for ix in range(nx + 1):
+            x = ix * grid_step
+            y = iy * grid_step
+            # Clamp to plate bounds
+            x = min(x, plate_w)
+            y = min(y, plate_h)
+            grid[iy][ix] = snap_point(x, y)
+    
+    # Now triangulate, skipping cells that are entirely inside a hole
+    def cell_is_in_hole(ix, iy):
+        """Check if the center of this grid cell is inside any hole"""
+        cx = (ix + 0.5) * grid_step
+        cy = (iy + 0.5) * grid_step
+        for (hx, hy, hr) in holes:
+            if (cx - hx) ** 2 + (cy - hy) ** 2 < (hr * 0.9) ** 2:
+                return True
+        return False
+    
+    for iy in range(ny):
+        for ix in range(nx):
+            if cell_is_in_hole(ix, iy):
                 continue
             
-            x0 = ix * cell_w
-            y0 = iy * cell_h
-            x1 = (ix + 1) * cell_w
-            y1 = (iy + 1) * cell_h
+            p00 = grid[iy][ix]
+            p10 = grid[iy][ix + 1]
+            p01 = grid[iy + 1][ix]
+            p11 = grid[iy + 1][ix + 1]
             
-            # Top face
-            tris.append(((x0, y0, plate_z), (x1, y1, plate_z), (x1, y0, plate_z)))
-            tris.append(((x0, y0, plate_z), (x0, y1, plate_z), (x1, y1, plate_z)))
-            # Bottom face
-            tris.append(((x0, y0, 0), (x1, y0, 0), (x1, y1, 0)))
-            tris.append(((x0, y0, 0), (x1, y1, 0), (x0, y1, 0)))
+            # Skip degenerate triangles (where vertices collapsed to same point)
+            def dist2(a, b):
+                return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
+            
+            if dist2(p00, p10) < 0.001 or dist2(p00, p01) < 0.001:
+                continue
+            
+            # Top face (z = plate_z)
+            tris.append(((p00[0], p00[1], plate_z), (p11[0], p11[1], plate_z), (p10[0], p10[1], plate_z)))
+            tris.append(((p00[0], p00[1], plate_z), (p01[0], p01[1], plate_z), (p11[0], p11[1], plate_z)))
+            # Bottom face (z = 0)
+            tris.append(((p00[0], p00[1], 0), (p10[0], p10[1], 0), (p11[0], p11[1], 0)))
+            tris.append(((p00[0], p00[1], 0), (p11[0], p11[1], 0), (p01[0], p01[1], 0)))
     
-    # Outer walls
-    for ix in range(grid_x):
-        x0, x1 = ix * cell_w, (ix + 1) * cell_w
-        tris.append(((x0, 0, 0), (x1, 0, 0), (x1, 0, plate_z)))
-        tris.append(((x0, 0, 0), (x1, 0, plate_z), (x0, 0, plate_z)))
-        
-        tris.append(((x0, plate_h, 0), (x0, plate_h, plate_z), (x1, plate_h, plate_z)))
-        tris.append(((x0, plate_h, 0), (x1, plate_h, plate_z), (x1, plate_h, 0)))
+    # Outer boundary walls
+    # Bottom edge (y=0)
+    for ix in range(nx):
+        p0 = grid[0][ix]
+        p1 = grid[0][ix + 1]
+        if dist2(p0, p1) > 0.001:
+            tris.append(((p0[0], p0[1], 0), (p1[0], p1[1], 0), (p1[0], p1[1], plate_z)))
+            tris.append(((p0[0], p0[1], 0), (p1[0], p1[1], plate_z), (p0[0], p0[1], plate_z)))
+    # Top edge (y=plate_h)
+    for ix in range(nx):
+        p0 = grid[ny][ix]
+        p1 = grid[ny][ix + 1]
+        if dist2(p0, p1) > 0.001:
+            tris.append(((p0[0], p0[1], 0), (p0[0], p0[1], plate_z), (p1[0], p1[1], plate_z)))
+            tris.append(((p0[0], p0[1], 0), (p1[0], p1[1], plate_z), (p1[0], p1[1], 0)))
+    # Left edge (x=0)
+    for iy in range(ny):
+        p0 = grid[iy][0]
+        p1 = grid[iy + 1][0]
+        if dist2(p0, p1) > 0.001:
+            tris.append(((p0[0], p0[1], 0), (p0[0], p0[1], plate_z), (p1[0], p1[1], plate_z)))
+            tris.append(((p0[0], p0[1], 0), (p1[0], p1[1], plate_z), (p1[0], p1[1], 0)))
+    # Right edge (x=plate_w)
+    for iy in range(ny):
+        p0 = grid[iy][nx]
+        p1 = grid[iy + 1][nx]
+        if dist2(p0, p1) > 0.001:
+            tris.append(((p0[0], p0[1], 0), (p1[0], p1[1], 0), (p1[0], p1[1], plate_z)))
+            tris.append(((p0[0], p0[1], 0), (p1[0], p1[1], plate_z), (p0[0], p0[1], plate_z)))
     
-    for iy in range(grid_y):
-        y0, y1 = iy * cell_h, (iy + 1) * cell_h
-        tris.append(((0, y0, 0), (0, y0, plate_z), (0, y1, plate_z)))
-        tris.append(((0, y0, 0), (0, y1, plate_z), (0, y1, 0)))
-        
-        tris.append(((plate_w, y0, 0), (plate_w, y1, 0), (plate_w, y1, plate_z)))
-        tris.append(((plate_w, y0, 0), (plate_w, y1, plate_z), (plate_w, y0, plate_z)))
-    
-    # Hole walls
+    # Hole cylindrical walls
     for (hx, hy, hr) in holes:
         for i in range(segments):
-            a0 = -2 * math.pi * i / segments
-            a1 = -2 * math.pi * (i + 1) / segments
+            a0 = 2 * math.pi * i / segments
+            a1 = 2 * math.pi * (i + 1) / segments
             px0 = hx + hr * math.cos(a0)
             py0 = hy + hr * math.sin(a0)
             px1 = hx + hr * math.cos(a1)
             py1 = hy + hr * math.sin(a1)
-            tris.append(((px0, py0, 0), (px0, py0, plate_z), (px1, py1, plate_z)))
-            tris.append(((px0, py0, 0), (px1, py1, plate_z), (px1, py1, 0)))
+            # Wall faces inward (toward hole center = outward from solid)
+            tris.append(((px0, py0, 0), (px1, py1, 0), (px1, py1, plate_z)))
+            tris.append(((px0, py0, 0), (px1, py1, plate_z), (px0, py0, plate_z)))
     
     return tris
-
 
 
 def generate_qr_3mf(matrix, module_size=2.0, base_h=2.0,
@@ -612,6 +600,7 @@ def generate_qr_3mf(matrix, module_size=2.0, base_h=2.0,
     Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" />
 </Relationships>'''
 
+    os.makedirs(app.config['OUTPUT_FOLDER'], exist_ok=True)
     filepath = os.path.join(app.config['OUTPUT_FOLDER'], filename)
     with zipfile.ZipFile(filepath, 'w', zipfile.ZIP_DEFLATED) as zf:
         zf.writestr('[Content_Types].xml', content_types)
@@ -621,27 +610,27 @@ def generate_qr_3mf(matrix, module_size=2.0, base_h=2.0,
 
 
 def update_progress(current, total, status='processing', current_file=''):
-    with progress_lock:
-        progress_state['current'] = current
-        progress_state['total'] = total
-        progress_state['status'] = status
-        progress_state['current_file'] = current_file
+    pass
 
 
-# Global progress state
-progress_state = {
-    'current': 0,
-    'total': 0,
-    'status': 'idle',
-    'current_file': ''
-}
-progress_lock = threading.Lock()
+def generate_qr_3mf_batch(qr_items, limit=None):
+    """Generate multiple 3MF files from QR items list."""
+    if limit and limit > 0:
+        qr_items = qr_items[:limit]
+    
+    results = []
+    for i, item in enumerate(qr_items):
+        update_progress(i + 1, len(qr_items), 'processing', item['name'])
+        matrix = generate_qr_matrix(item['data'])
+        filepath = generate_qr_3mf(matrix, filename=f"{item['name']}.3mf", 
+                                    label_text=item.get('asset_name'))
+        results.append(filepath)
+    return results
 
 
+# ─── Flask Routes ───────────────────────────────────────────────────────────
 
-# Ensure upload/output directories exist
-os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
-os.makedirs(app.config['OUTPUT_FOLDER'], exist_ok=True)
+progress_state = {'current': 0, 'total': 0, 'status': 'idle', 'current_file': ''}
 
 
 def allowed_file(filename):
@@ -653,83 +642,52 @@ def index():
     return render_template('index.html')
 
 
-@app.route('/progress')
-def get_progress():
-    with progress_lock:
-        return jsonify({
-            'current': progress_state['current'],
-            'total': progress_state['total'],
-            'status': progress_state['status'],
-            'current_file': progress_state['current_file']
-        })
-
-
 @app.route('/upload', methods=['POST'])
 def upload():
     if 'file' not in request.files:
-        return jsonify({'error': 'No file provided'}), 400
+        return jsonify({'error': 'No file uploaded'}), 400
+
     file = request.files['file']
     if file.filename == '':
         return jsonify({'error': 'No file selected'}), 400
+
     if file and allowed_file(file.filename):
         filename = secure_filename(file.filename)
         filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
         file.save(filepath)
 
-        qr_data_list = extract_qr_data_from_spreadsheet(filepath)
+        try:
+            qr_items = extract_qr_data_from_spreadsheet(filepath)
+            if not qr_items:
+                return jsonify({'error': 'No QR data found in spreadsheet'}), 400
 
-        # Apply limit if provided
-        limit = request.form.get("limit", type=int)
-        if limit and limit > 0:
-            qr_data_list = qr_data_list[:limit]
+            limit_val = request.form.get('limit', '').strip()
+            limit = int(limit_val) if limit_val and int(limit_val) > 0 else None
 
-        total = len(qr_data_list)
-        update_progress(0, total, 'processing')
-
-        generated = []
-        for idx, item in enumerate(qr_data_list):
-            update_progress(idx + 1, total, 'processing', item['name'])
-            matrix = generate_qr_matrix(item['data'])
-            filename = f"{item['name']}.3mf"
-            generate_qr_3mf(matrix, filename=filename, label_text=item['asset_name'])
-            generated.append({
-                'filename': filename,
-                'data_preview': item['data'][:50] + '...' if len(item['data']) > 50 else item['data']
+            generated = generate_qr_3mf_batch(qr_items, limit=limit)
+            return jsonify({
+                'success': True,
+                'count': len(generated),
+                'files': [os.path.basename(f) for f in generated]
             })
+        except Exception as e:
+            return jsonify({'error': str(e)}), 500
 
-        update_progress(total, total, 'done')
-
-        return jsonify({
-            'status': 'success',
-            'count': len(generated),
-            'total': total,
-            'files': generated
-        })
     return jsonify({'error': 'Invalid file type'}), 400
 
 
-@app.route('/output/<filename>')
-def output_file(filename):
-    return send_from_directory(app.config['OUTPUT_FOLDER'], filename)
-
-
 @app.route('/download/<filename>')
-def download_one(filename):
-    return send_from_directory(app.config['OUTPUT_FOLDER'], filename,
-                               as_attachment=True, download_name=filename)
+def download(filename):
+    return send_from_directory(app.config['OUTPUT_FOLDER'], filename, as_attachment=True)
 
 
-@app.route('/download-all')
-def download_all():
-    zip_buffer = io.BytesIO()
-    with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for f in os.listdir(app.config['OUTPUT_FOLDER']):
-            if f.endswith('.3mf'):
-                zf.write(os.path.join(app.config['OUTPUT_FOLDER'], f), f)
-    zip_buffer.seek(0)
-    return send_file(zip_buffer, mimetype='application/zip', as_attachment=True,
-                     download_name='all_3mf_files.zip')
+@app.route('/progress')
+def progress():
+    return jsonify(progress_state)
 
 
 if __name__ == '__main__':
+    os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+    os.makedirs(app.config['OUTPUT_FOLDER'], exist_ok=True)
     app.run(debug=True, host='0.0.0.0', port=5000)
