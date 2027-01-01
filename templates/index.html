@@ -36,7 +36,6 @@ h1{text-align:center;margin-bottom:.5rem;color:#ffffff;font-weight:700;font-size
 .results a{color:#aaa;text-decoration:none;font-weight:500;transition:color .2s}
 .results a:hover{color:#fff}
 .btn-row{display:flex;gap:1rem;margin-top:1rem;flex-wrap:wrap}
-
 .progress-container{margin-top:1.5rem;display:none}
 .progress-container.active{display:block}
 .progress-bar-bg{background:#1a1a1a;border:1px solid #2a2a2a;border-radius:10px;height:28px;overflow:hidden;position:relative}
@@ -162,8 +161,9 @@ function showResults(data){
   hideProgress();
   status.className='status success';
   status.textContent='✓ Generated '+data.count+' QR code(s) successfully!';
+  // Fix: data.files is now an array of strings, not objects
   results.innerHTML='<ul>'+data.files.map(f=>
-    '<li><a href="/output/'+encodeURIComponent(f.filename)+'" download>'+f.filename+'</a><span class="info">'+(f.data_preview||'')+'</span></li>'
+    '<li><a href="/download/'+encodeURIComponent(f)+'" download>'+f+'</a></li>'
   ).join('')+'</ul>';
   btnRow.style.display='flex';
 }
