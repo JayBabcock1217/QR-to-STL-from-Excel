@@ -678,6 +678,11 @@ def upload():
 
         qr_data_list = extract_qr_data_from_spreadsheet(filepath)
 
+        # Apply limit if provided
+        limit = request.form.get("limit", type=int)
+        if limit and limit > 0:
+            qr_data_list = qr_data_list[:limit]
+
         total = len(qr_data_list)
         update_progress(0, total, 'processing')
 

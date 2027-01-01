@@ -60,6 +60,11 @@ h1{text-align:center;margin-bottom:.5rem;color:#ffffff;font-weight:700;font-size
 <p style="font-size:.75rem;color:#444">Supports .xlsx and .xls</p>
 <input type="file" id="file-input" accept=".xlsx,.xls">
 </div>
+<div style="margin-top:1rem;display:flex;align-items:center;gap:.75rem;justify-content:center">
+<label for="limit-input" style="color:#888;font-size:.85rem">Limit codes:</label>
+<input type="number" id="limit-input" value="50" min="0" step="1" style="background:#1a1a1a;border:1px solid #333;color:#e0e0e0;padding:.5rem .75rem;border-radius:6px;width:80px;font-size:.9rem;text-align:center;font-family:Inter,sans-serif">
+<span style="color:#555;font-size:.75rem">(0 = no limit)</span>
+</div>
 <button class="btn btn-primary" id="upload-btn" style="display:none">Generate 3MF Files</button>
 </div>
 
@@ -167,6 +172,8 @@ uploadBtn.addEventListener('click',async()=>{
   if(!selectedFile)return;
   const fd=new FormData();
   fd.append('file',selectedFile);
+  const limitVal=document.getElementById('limit-input').value;
+  if(limitVal && parseInt(limitVal)>0) fd.append('limit',parseInt(limitVal));
   status.className='status';
   status.style.display='none';
   results.innerHTML='';
